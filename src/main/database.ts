@@ -1,0 +1,172 @@
+import { DatabaseSync } from 'node:sqlite';
+import { existsSync } from 'node:fs';
+import * as check from './validation';
+import { InputError } from './validation';
+
+export const DATABASE_NAME = 'workspace.sqlite';
+const APPLICATION_ID = 0x50575331;
+const migrations = [
+  `
+    CREATE TABLE tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      details TEXT NOT NULL,
+      priority TEXT NOT NULL CHECK (priority IN ('low','normal','high')),
+      status TEXT NOT NULL CHECK (status IN ('todo','doing','done','cancelled')),
+      inbox INTEGER NOT NULL CHECK (inbox IN (0,1)),
+      plan_date TEXT,
+      due_date TEXT,
+      completed_at INTEGER
+    ) STRICT;
+    CREATE INDEX tasks_plan ON tasks(plan_date);
+    CREATE INDEX tasks_due ON tasks(due_date);
+
+    CREATE TABLE events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      details TEXT NOT NULL,
+      task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+      all_day INTEGER NOT NULL CHECK (all_day IN (0,1)),
+      start_date TEXT,
+      end_date TEXT,
+      starts_at INTEGER,
+      ends_at INTEGER,
+      CHECK (
+        (all_day=1 AND start_date IS NOT NULL AND end_date IS NOT NULL AND end_date>=start_date
+          AND starts_at IS NULL AND ends_at IS NULL)
+        OR (all_day=0 AND start_date IS NULL AND end_date IS NULL
+          AND starts_at IS NOT NULL AND ends_at IS NOT NULL AND ends_at>starts_at)
+      )
+    ) STRICT;
+
+    CREATE TABLE reminders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+      event_id INTEGER REFERENCES events(id) ON DELETE SET NULL,
+      title TEXT NOT NULL,
+      fire_at INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending','sending','sent','missed','uncertain','failed','cancelled')),
+      recovered INTEGER NOT NULL DEFAULT 0 CHECK (recovered IN (0,1)),
+      read_at INTEGER,
+      CHECK (task_id IS NULL OR event_id IS NULL)
+    ) STRICT;
+    CREATE INDEX reminders_due ON reminders(status, fire_at, id);
+    CREATE INDEX reminders_task ON reminders(task_id);
+    CREATE INDEX reminders_event ON reminders(event_id);
+  `,
+];
+
+export function transaction<T>(db: DatabaseSync, run: () => T): T {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = run();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function identity(db: DatabaseSync): number {
+  const applicationId = db.prepare('PRAGMA application_id').get()?.application_id;
+  const version = db.prepare('PRAGMA user_version').get()?.user_version;
+  if (applicationId !== APPLICATION_ID || typeof version !== 'number' || version < 1) {
+    throw new InputError('该文件不是 Personal Workspace 工作区或备份。');
+  }
+  if (version > migrations.length) throw new InputError('该工作区由更新版本创建，请升级应用后再打开。');
+  return version;
+}
+
+// Compare against the schema produced by the same migrations, including constraints and indexes.
+function schema(db: DatabaseSync): string {
+  const rows = db.prepare(
+    "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name"
+  ).all();
+  return JSON.stringify(rows.map((row) => [row.type, row.name, row.tbl_name, String(row.sql).replaceAll('\r\n', '\n')]));
+}
+
+const expectedSchemas = new Map<number, string>();
+function expectedSchema(version: number): string {
+  const cached = expectedSchemas.get(version);
+  if (cached) return cached;
+  const reference = new DatabaseSync(':memory:');
+  try {
+    for (const migration of migrations.slice(0, version)) reference.exec(migration);
+    const result = schema(reference);
+    expectedSchemas.set(version, result);
+    return result;
+  } finally {
+    reference.close();
+  }
+}
+
+function validateExisting(db: DatabaseSync): number {
+  const version = identity(db);
+  if (schema(db) !== expectedSchema(version)) throw new InputError('工作区或备份的表结构与版本不符。');
+  const checks = db.prepare('PRAGMA integrity_check').all();
+  if (checks.length !== 1 || checks[0].integrity_check !== 'ok' || db.prepare('PRAGMA foreign_key_check').get()) {
+    throw new InputError('工作区或备份未通过完整性校验。');
+  }
+  for (const row of db.prepare('SELECT * FROM tasks').iterate()) {
+    check.id(row.id);
+    check.task({ ...row, planDate: row.plan_date, dueDate: row.due_date, inbox: row.inbox === 1 });
+    if (row.completed_at !== null) check.timestamp(row.completed_at);
+    if ((row.status === 'done') !== (row.completed_at !== null)) throw new InputError('待办的完成时间与状态不符。');
+  }
+  for (const row of db.prepare('SELECT * FROM events').iterate()) {
+    check.id(row.id);
+    check.calendarEvent({
+      ...row, taskId: row.task_id, allDay: row.all_day === 1,
+      startDate: row.start_date, endDate: row.end_date, startsAt: row.starts_at, endsAt: row.ends_at,
+    });
+  }
+  for (const row of db.prepare(
+    'SELECT r.*, t.status AS task_status FROM reminders r LEFT JOIN tasks t ON t.id=r.task_id'
+  ).iterate()) {
+    check.id(row.id);
+    check.text(row.title, 200, '提醒标题', true);
+    check.timestamp(row.fire_at);
+    if (row.read_at !== null) check.timestamp(row.read_at);
+    if (row.status === 'pending' && row.event_id === null && row.task_status !== 'todo' && row.task_status !== 'doing') {
+      throw new InputError('待发送提醒缺少有效的关联事项。');
+    }
+  }
+  return version;
+}
+
+export function openDatabase(path: string, create: boolean): DatabaseSync {
+  const existed = existsSync(path);
+  if (!existed && !create) throw new InputError('工作区数据库缺失。请重新选择目录或恢复备份。');
+  const db = new DatabaseSync(path, { allowExtension: false, enableForeignKeyConstraints: true });
+  try {
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=3500;');
+    const version = existed ? validateExisting(db) : 0;
+    db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;');
+    if (version < migrations.length) {
+      transaction(db, () => {
+        for (const migration of migrations.slice(version)) db.exec(migration);
+        db.exec('PRAGMA application_id=' + APPLICATION_ID + '; PRAGMA user_version=' + migrations.length);
+      });
+    }
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+export function validateBackup(path: string): DatabaseSync {
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(path, { readOnly: true, allowExtension: false, enableForeignKeyConstraints: true });
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;');
+    validateExisting(db);
+    return db;
+  } catch (error) {
+    db?.close();
+    if (error instanceof InputError) throw error;
+    throw new InputError('备份无法读取，可能已经损坏。');
+  }
+}

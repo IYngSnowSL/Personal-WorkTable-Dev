@@ -1,0 +1,66 @@
+Windows x64 / 10.0.26200
+Node v26.13.0 / npm 11.20.0 / Electron 45.7.0
+2026-12-13
+
+> personal-workspace@0.1.1 test
+> npm run build:main && node --test tests/workspace.test.cjs
+
+
+> personal-workspace@0.1.1 build:main
+> tsc -p tsconfig.electron.json
+
+✔ 计划、截止、错过、逾期与未安排各自独立，重启后仍保存 (38.23ms)
+✔ 全天日程包含结束日，有时刻的日程在午夜边界只投影一天 (29.5972ms)
+✔ 完成任务取消待发提醒，重新打开不重新激活，删除保留提醒历史 (52.9704ms)
+✔ 启动补发恰好 72 小时的提醒，旧提醒留档，已发送和发送中重启后不重发 (82.2245ms)
+✔ 备份恢复到新目录和替换均可用，替换保留保护副本 (121.0909ms)
+✔ 损坏备份和替换中途错误均保留当前数据，拒绝非空恢复目录 (85.4919ms)
+✔ 助手读、增、改独立授权，整批在数据校验失败后回滚 (22.2636ms)
+✔ 工作区、备份和恢复路径不能落在可被卸载的程序目录 (37.8887ms)
+✔ 拒绝业务数据损坏、缺表及多出触发器的同版本文件，当前工作区不变 (138.0986ms)
+✔ 重新启动也拒绝把安装目录里的数据当作工作区 (13.8031ms)
+✔ 唤醒时按原时间逐条补发，取消的任务不再提醒 (74.4355ms)
+✔ 替换已经落盘但首次重开失败时，从保护快照恢复原内容 (82.4264ms)
+✔ 助手混合批次遇到未授权的修改时，连同先前新增的日程一起回滚 (22.6493ms)
+ℹ tests 13
+ℹ suites 0
+ℹ pass 13
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 924.9279
+
+> personal-workspace@0.1.1 test:desktop
+> node --test tests/desktop.test.cjs
+
+(node:33912) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+✔ 桌面端在隔离工作区完成任务、月历、托盘与两种恢复 (14582.4491ms)
+ℹ 本机 Windows 通知返回 show 事件。
+ℹ 启动参数进入托盘，模拟再次启动后可打开首页。
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 15101.0323
+
+升级测试摘录
+upgrade exit code 0
+ASAR identical to 0.1.1, workspace unchanged
+✔ Windows 安装升级后重新打开同一份工作区 (2897.5884ms)
+ℹ 0.1.1 已在默认沙箱下读取测试待办。
+
+卸载检查摘录
+uninstall exit 0
+executable remains: False
+database retained with same hash: True
+remaining uninstall entries: 0
+
+SHA-256
+6F870B418BDDF3D45FC8505D64FC14F18F78D7AE4D0E2B3F50404B7C45165C26  Personal-Workspace-Setup-0.1.1-x64.exe
+2E5271D0F6AE345E3818EEAFB510082580742ADA608F2F589308DCB9D5936D57  resources/app.asar
+4B20E6612EE5B27347B705E38CC9343FEE1DF9F7B78F3CF74A42F66ABDF1BFE8  test fixture workspace.sqlite (before upgrade and after uninstall)
