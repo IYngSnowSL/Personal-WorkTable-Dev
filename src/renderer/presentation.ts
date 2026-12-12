@@ -1,5 +1,5 @@
 import type { CalendarEvent, Priority, ReminderStatus, TaskStatus } from '../shared/model';
-import { dayDate, formatTime, timeInput } from '../shared/dates';
+import { dayDate, formatDate, formatTime, timeInput } from '../shared/dates';
 
 export const statusLabels: Record<TaskStatus, string> = {
   todo: '待处理', doing: '进行中', done: '已完成', cancelled: '已取消',
@@ -13,10 +13,7 @@ export const reminderLabels: Record<ReminderStatus, string> = {
 };
 
 export function dayLabel(day: string, weekday = false): string {
-  return new Intl.DateTimeFormat('zh-CN', {
-    year: dayDate(day).getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
-    month: 'long', day: 'numeric', ...(weekday ? { weekday: 'long' } : {}),
-  }).format(dayDate(day));
+  return formatDate(dayDate(day), weekday ? 'weekday' : 'day');
 }
 
 export function eventLabel(event: CalendarEvent, forDay: string): string {

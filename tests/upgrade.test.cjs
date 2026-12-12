@@ -16,7 +16,7 @@ test('Windows 安装升级后重新打开同一份工作区', { timeout: 40000 }
     mkdirSync(folder);
   }
   const application = await _electron.launch({
-    executablePath: join(trial, 'app', 'Personal Workspace.exe'),
+    executablePath: process.env.PWS_EXECUTABLE || join(trial, 'app', 'Personal Workspace.exe'),
     args: ['--user-data-dir=' + profile],
   });
   t.after(() => application.close());
@@ -26,7 +26,7 @@ test('Windows 安装升级后重新打开同一份工作区', { timeout: 40000 }
   await page.context().setOffline(true);
   const title = '升级测试 · 保留计划与截止日期';
   if (initial) {
-    assert.equal(version, '0.1.0');
+    assert.equal(version, process.env.PWS_INITIAL_VERSION ?? '0.1.0');
     await application.evaluate(({ dialog }, path) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
     }, folder);
@@ -37,11 +37,23 @@ test('Windows 安装升级后重新打开同一份工作区', { timeout: 40000 }
     await page.getByLabel('截止日期', { exact: true }).fill('2026-12-18');
     await page.getByRole('button', { name: '保存' }).click();
   } else {
-    assert.equal(version, process.env.PWS_EXPECT_VERSION ?? '0.1.1');
+    assert.equal(version, process.env.PWS_EXPECT_VERSION ?? '0.2.0');
   }
   await page.getByRole('button', { name: '待办事项' }).click();
   await page.getByText(title, { exact: true }).click();
   assert.equal(await page.getByLabel('计划日').inputValue(), '2026-12-11');
   assert.equal(await page.getByLabel('截止日期', { exact: true }).inputValue(), '2026-12-18');
+  if (!initial && version === '0.2.0') {
+    const { readdirSync } = require('node:fs');
+    const { validateBackup } = require('../out/electron/main/database');
+    const protection = join(folder,'protection');
+    const files = readdirSync(protection).filter(f => f.startsWith('before-upgrade-'));
+    assert.equal(files.length,1);
+    const db = validateBackup(join(protection,files[0]));
+    try {
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1);
+      assert.equal(db.prepare('SELECT title FROM tasks').get().title, title);
+    } finally { db.close(); }
+  }
   t.diagnostic(version + ' 已在默认沙箱下读取测试待办。');
 });

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { CalendarDays, ChevronLeft, ChevronRight, Circle, Plus } from 'lucide-vue-next';
+import { CalendarDays, ChevronLeft, ChevronRight, Circle, GraduationCap, Plus } from 'lucide-vue-next';
+import { lessonsOn, type Course, type Timetable } from '../shared/timetable';
 import type { CalendarEvent, Task } from '../shared/model';
-import { addDays, dayDate, localDay, onDay } from '../shared/dates';
+import { calendarGrid, dayDate, localDay } from '../shared/dates';
 import { dayLabel, eventLabel, statusLabels } from './presentation';
 
-const props = defineProps<{ today: string; tasks: Task[]; events: CalendarEvent[] }>();
-const emit = defineEmits<{ task: [task: Task]; event: [event: CalendarEvent]; create: [day: string] }>();
+const props = defineProps<{ today: string; tasks: Task[]; events: CalendarEvent[]; schedule: Timetable }>();
+const emit = defineEmits<{ task: [task: Task]; event: [event: CalendarEvent]; create: [day: string]; course: [course: Course, day: string] }>();
 const selected = defineModel<string>('selected', { required: true });
 const month = computed(() => selected.value.slice(0, 7));
 const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
@@ -23,18 +24,11 @@ function pickDay(day: string) {
   selected.value = day;
 }
 
-const dates = computed(() => {
-  const first = month.value + '-01';
-  const offset = (dayDate(first).getDay() + 6) % 7;
-  return Array.from({ length: 42 }, (_, index) => {
-    const day = addDays(first, index - offset);
-    return {
-      day,
-      events: props.events.filter((event) => onDay(event, day)),
-      tasks: props.tasks.filter((task) => task.dueDate === day && task.status !== 'cancelled'),
-    };
-  });
-});
+const dates = computed(() => calendarGrid(month.value, props.tasks, props.events).map(cell => {
+  const courses = lessonsOn(props.schedule, cell.day);
+  const total = courses.length + cell.events.length + cell.tasks.length;
+  return { ...cell, courses, total };
+}));
 
 const selectedEntries = computed(() => dates.value.find((date) => date.day === selected.value)!);
 </script>
@@ -60,10 +54,12 @@ const selectedEntries = computed(() => dates.value.find((date) => date.day === s
           <span v-for="event in date.events.slice(0, 2)" :key="'event' + event.id" class="calendar-chip">
             <span></span>{{ event.title }}
           </span>
-          <span v-for="task in date.tasks.slice(0, Math.max(0, 2 - date.events.length))"
+          <span v-for="course in date.courses.slice(0, Math.max(0, 2 - date.events.length))"
+            :key="'course' + course.id" class="calendar-chip lesson">课 · {{ course.title }}</span>
+          <span v-for="task in date.tasks.slice(0, Math.max(0, 2 - date.events.length - date.courses.length))"
             :key="'task' + task.id" class="calendar-chip due"><span></span>{{ task.title }}</span>
-          <span v-if="date.events.length + date.tasks.length > 2" class="calendar-more">
-            +{{ date.events.length + date.tasks.length - 2 }}
+          <span v-if="date.total > 2" class="calendar-more">
+            +{{ date.total - 2 }}
           </span>
         </button>
       </div>
@@ -73,7 +69,12 @@ const selectedEntries = computed(() => dates.value.find((date) => date.day === s
         <div><p class="subheading">日期详情</p><h2>{{ dayLabel(selected, true) }}</h2></div>
         <button class="icon-button bordered" aria-label="在所选日期新建日程" @click="emit('create', selected)"><Plus :size="18" /></button>
       </div>
-      <div v-if="selectedEntries.events.length || selectedEntries.tasks.length" class="calendar-entries">
+      <div v-if="selectedEntries.total" class="calendar-entries">
+        <button v-for="course in selectedEntries.courses" :key="'course' + course.id" class="calendar-entry"
+          @click="emit('course', course, selected)">
+          <GraduationCap :size="16" /><span><strong>{{ course.title }}</strong>
+          <small>{{ course.start }} – {{ course.end }} {{ course.room }} {{ course.teacher }}</small></span>
+        </button>
         <button v-for="event in selectedEntries.events" :key="'event' + event.id" class="calendar-entry" @click="emit('event', event)">
           <CalendarDays :size="16" /><span><strong>{{ event.title }}</strong><small>{{ eventLabel(event, selected) }}</small></span>
         </button>

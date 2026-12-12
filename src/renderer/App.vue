@@ -1,17 +1,21 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import {
-  ArrowDownToLine, ArrowRight, ArrowUpRight, Bell, CalendarDays, Check, CircleAlert, Clock3, Folder,
-  FolderOpen, HardDrive, Inbox, LayoutGrid, ListTodo, Moon, Plus, Search, Settings as Gear, Sun, X,
+  ArrowDownToLine, ArrowRight, ArrowUpRight, Bell, BookOpen, CalendarDays, Check, CircleAlert, Clock3, Folder,
+  FolderOpen, GraduationCap, HardDrive, Inbox, LayoutGrid, ListTodo, Moon, Plus, Search, Settings as Gear, Sun, X,
 } from 'lucide-vue-next';
 import type { CalendarEvent, EntityRef, Reminder, Requests, Settings, Snapshot, Task, TaskStatus } from '../shared/model';
-import { addDays, dayDate, formatTime, localDay, onDay, taskFlags } from '../shared/dates';
+import { addDays, dayDate, formatTime, localDay, onDay, resetDateFormats, taskFlags } from '../shared/dates';
 import { dayLabel, eventLabel, reminderLabels, statusLabels } from './presentation';
 import type { Editor } from './editor';
 import ContourField from './ContourField.vue';
 import TaskRow from './TaskRow.vue';
+import PagedRows from './PagedRows.vue';
 import MonthCalendar from './MonthCalendar.vue';
 import WorkspaceEditor from './WorkspaceEditor.vue';
+import TimetablePage from './TimetablePage.vue';
+import NotesPage from './NotesPage.vue';
+import { lessonsOn, type Course, type Timetable } from '../shared/timetable';
 
 const nav = [
   { key: 'home', label: '工作台', icon: LayoutGrid },
@@ -19,16 +23,26 @@ const nav = [
   { key: 'tasks', label: '待办事项', icon: ListTodo },
   { key: 'calendar', label: '月历', icon: CalendarDays },
   { key: 'reminders', label: '提醒', icon: Bell },
+  { key: 'timetable', label: '课表', icon: GraduationCap },
+  { key: 'notes', label: '笔记', icon: BookOpen },
 ] as const;
 type Page = (typeof nav)[number]['key'] | 'settings';
 const page = ref<Page>('home');
 const headings: Record<Page, string> = {
+  timetable: '课表',
+  notes: '笔记',
   home: '今日工作台', inbox: '收集箱', tasks: '待办事项', calendar: '月历', reminders: '提醒中心', settings: '设置',
 };
 const settings = ref<Settings | null>(null);
-const data = ref<Snapshot>({ tasks: [], events: [], reminders: [] });
+const data = shallowRef<Snapshot>({ tasks: [], events: [], reminders: [] });
 const today = ref(localDay());
 const calendarDay = ref(today.value);
+const schedule = shallowRef<Timetable>({ terms: [], courses: [] });
+const timetablePage = ref<InstanceType<typeof TimetablePage>>();
+const notesPage = ref<InstanceType<typeof NotesPage>>();
+const focusCourse = ref<{course: Course; day: string} | null>(null);
+const todayCourses = computed(() => lessonsOn(schedule.value, today.value));
+let scheduleSession: string | null = null;
 const error = ref('');
 const notice = ref('');
 const busy = ref(false);
@@ -70,9 +84,10 @@ const todayTasks = computed(() => data.value.tasks.filter((task) => {
 const completedToday = computed(() => data.value.tasks.filter((task) => task.completedAt !== null &&
   localDay(new Date(task.completedAt)) === today.value).length);
 const overdue = computed(() => data.value.tasks.filter((task) => taskFlags(task, today.value).overdue));
+const weekEnd = computed(() => addDays(today.value, 7));
 const upcoming = computed(() => data.value.tasks.filter((task) => {
   return (task.status === 'todo' || task.status === 'doing') && task.dueDate &&
-    task.dueDate > today.value && task.dueDate <= addDays(today.value, 7);
+    task.dueDate > today.value && task.dueDate <= weekEnd.value;
 }).sort((a, b) => a.dueDate!.localeCompare(b.dueDate!)));
 
 const groups = computed(() => {
@@ -116,11 +131,23 @@ const longDate = computed(() => new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric', month: 'long', day: 'numeric', weekday: 'long',
 }).format(dayDate(today.value)));
 
-function navigate(target: Page, nextFilter: typeof filter.value = 'all') {
+async function navigate(target: Page, nextFilter: typeof filter.value = 'all') {
+  if (notesPage.value && target !== 'notes') {
+    if (busy.value || !notesPage.value.canLeave()) return;
+    busy.value = true;
+    try { if (!await notesPage.value.flush()) return; }
+    finally { busy.value = false; }
+  }
+  focusCourse.value = null;
   if (target === 'calendar' && page.value !== target) calendarDay.value = today.value;
   page.value = target;
   filter.value = nextFilter;
   query.value = '';
+}
+
+function showCourse(course: Course, day: string) {
+  navigate('timetable');
+  focusCourse.value = { course, day };
 }
 
 function scrollToTasks() {
@@ -139,7 +166,10 @@ async function refresh() {
     const state = await window.workspace.request('settings', undefined);
     if (!state.ok) throw new Error(state.message);
     if (current !== revision) return;
-    if (state.value.directory !== settings.value?.directory) {
+    if (state.value.session !== settings.value?.session) {
+      schedule.value = { terms: [], courses: [] };
+      scheduleSession = null;
+      focusCourse.value = null;
       data.value = { tasks: [], events: [], reminders: [] };
       quickTitle.value = query.value = '';
       nextEntity.value = null;
@@ -151,8 +181,15 @@ async function refresh() {
       data.value = { tasks: [], events: [], reminders: [] };
       return;
     }
-    const next = await window.workspace.request('snapshot', undefined);
+    const [next, timetable] = await Promise.all([
+      window.workspace.request('snapshot', undefined),
+      state.value.session !== scheduleSession ? window.workspace.request('timetable', undefined) : null,
+    ]);
     if (current !== revision) return;
+    if (timetable?.ok) {
+      schedule.value = timetable.value;
+      scheduleSession = state.value.session;
+    } else if (timetable) error.value = timetable.message;
     if (next.ok) data.value = next.value;
     else if (!busy.value) error.value = next.message;
   } catch (failure) {
@@ -167,7 +204,7 @@ async function run<K extends keyof Requests>(
   busy.value = true;
   error.value = '';
   try {
-    const result = await window.workspace.request(key, input);
+    const result = await window.workspace.request(key, input, settings.value?.session);
     if (!result.ok) {
       error.value = result.message;
       if (key === 'restore' || key === 'login') await refresh();
@@ -200,6 +237,7 @@ function newEvent(day = today.value) {
 }
 
 async function openEntity(entity: EntityRef) {
+  if (busy.value) return;
   if (editor.value) {
     nextEntity.value = entity;
     return;
@@ -246,7 +284,10 @@ function chooseWorkspace() {
 function keyboard(event: KeyboardEvent) {
   if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'n' && settings.value?.directory && !editor.value && !busy.value) {
     event.preventDefault();
-    if (page.value === 'calendar') newEvent(calendarDay.value);
+    if (document.querySelector('dialog[open]')) return;
+    if (page.value === 'notes') notesPage.value?.create();
+    else if (page.value === 'timetable') timetablePage.value?.create();
+    else if (page.value === 'calendar') newEvent(calendarDay.value);
     else if (page.value === 'reminders') editor.value = { kind: 'reminder' };
     else newTask(page.value === 'inbox', page.value === 'home');
   }
@@ -261,6 +302,7 @@ onMounted(() => {
     window.workspace.onOpenEntity((item) => { void openEntity(item); }));
   timer = setInterval(() => { today.value = localDay(); }, 15_000);
   window.addEventListener('keydown', keyboard);
+  window.addEventListener('focus', resetDateFormats);
   void refresh();
 });
 onUnmounted(() => {
@@ -268,11 +310,12 @@ onUnmounted(() => {
   clearTimeout(noticeTimer);
   for (const unsubscribe of unsubscribers) unsubscribe();
   window.removeEventListener('keydown', keyboard);
+  window.removeEventListener('focus', resetDateFormats);
 });
 </script>
 
 <template>
-  <div class="app-shell" :class="{ onboarding: !settings?.directory }">
+  <div class="app-shell" :class="{ onboarding: !settings?.directory }" :inert="busy" :aria-busy="busy">
     <aside v-if="settings?.directory" class="sidebar" aria-label="工作台导航">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true"></span>
@@ -357,7 +400,7 @@ onUnmounted(() => {
             <button v-else-if="page === 'reminders'" class="button primary" @click="editor = { kind: 'reminder' }">
               <Plus :size="18" />新建提醒
             </button>
-            <button v-else-if="page !== 'settings'" class="button primary" @click="newTask(page === 'inbox', page === 'home')">
+            <button v-else-if="page === 'home' || page === 'tasks' || page === 'inbox'" class="button primary" @click="newTask(page === 'inbox', page === 'home')">
               <Plus :size="18" />新建待办
             </button>
           </header>
@@ -374,7 +417,7 @@ onUnmounted(() => {
               </div>
               <button class="stat" @click="navigate('calendar')">
                 <span class="feature-icon event"><CalendarDays :size="19" /></span>
-                <span class="stat-label">今日日程</span><strong>{{ todayEvents.length }}</strong>
+                <span class="stat-label">今日日程</span><strong>{{ todayEvents.length + todayCourses.length }}</strong>
               </button>
               <button class="stat" @click="navigate('tasks', 'overdue')">
                 <span class="feature-icon danger"><Clock3 :size="19" /></span>
@@ -390,8 +433,10 @@ onUnmounted(() => {
                 <div v-if="groups.length" class="sections">
                   <section v-for="group in groups" :key="group.label" class="task-section">
                     <h3>{{ group.label }} <span>{{ group.tasks.length }}</span></h3>
-                    <TaskRow v-for="task in group.tasks" :key="task.id" :task="task" :today="today" :disabled="busy"
-                      @edit="editTask" @toggle="toggleTask" />
+                    <PagedRows :rows="group.tasks" v-slot="{ items }">
+                      <TaskRow v-for="task in items" :key="task.id" :task="task" :today="today" :disabled="busy"
+                        @edit="editTask" @toggle="toggleTask" />
+                    </PagedRows>
                   </section>
                 </div>
                 <div v-else class="empty dashboard-empty">
@@ -407,7 +452,11 @@ onUnmounted(() => {
                     <h2>今日日程</h2>
                     <button class="icon-button bordered" aria-label="新建今日日程" @click="newEvent()"><Plus :size="17" /></button>
                   </div>
-                  <div v-if="todayEvents.length" class="timeline">
+                  <div v-if="todayEvents.length || todayCourses.length" class="timeline">
+                    <button v-for="course in todayCourses" :key="'course' + course.id" class="timeline-row" @click="showCourse(course, today)">
+                      <GraduationCap :size="16" /><span><strong>{{ course.title }}</strong>
+                      <small>{{ course.start }} – {{ course.end }} {{ course.room }}</small></span><ArrowUpRight :size="15" />
+                    </button>
                     <button v-for="event in todayEvents" :key="event.id" class="timeline-row" @click="editEvent(event)">
                       <span class="timeline-point"></span>
                       <span><strong>{{ event.title }}</strong><small>{{ eventLabel(event, today) }}</small></span>
@@ -444,8 +493,10 @@ onUnmounted(() => {
                 </select>
               </div>
               <div class="list-body">
-                <TaskRow v-for="task in visibleTasks" :key="task.id" :task="task" :today="today" :disabled="busy"
-                  @edit="editTask" @toggle="toggleTask" />
+                <PagedRows :key="JSON.stringify([page, query, filter])" :rows="visibleTasks" v-slot="{ items }">
+                  <TaskRow v-for="task in items" :key="task.id" :task="task" :today="today" :disabled="busy"
+                    @edit="editTask" @toggle="toggleTask" />
+                </PagedRows>
                 <div v-if="!visibleTasks.length" class="empty">
                   <span class="feature-icon accent"><Inbox v-if="page === 'inbox'" :size="25" /><ListTodo v-else :size="25" /></span>
                   <h3>{{ query || filter !== 'all' ? '没有匹配的待办' : page === 'inbox' ? '收集箱是空的' : '还没有待办' }}</h3>
@@ -454,7 +505,11 @@ onUnmounted(() => {
             </section>
           </template>
 
+          <NotesPage v-else-if="page === 'notes' && settings.session" :key="settings.session" ref="notesPage" :session="settings.session" />
+          <TimetablePage v-else-if="page === 'timetable' && settings.session" :key="settings.session" ref="timetablePage"
+            v-model="schedule" :today="today" :session="settings.session" :focus="focusCourse" />
           <MonthCalendar v-model:selected="calendarDay" v-else-if="page === 'calendar'" :today="today" :tasks="data.tasks" :events="data.events"
+            :schedule="schedule" @course="showCourse"
             @task="editTask" @event="editEvent" @create="newEvent" />
 
           <section v-else-if="page === 'reminders'" class="panel">
@@ -465,7 +520,8 @@ onUnmounted(() => {
               </select>
             </div>
             <div v-if="visibleReminders.length" class="list-body">
-              <div v-for="item in visibleReminders" :key="item.id" class="reminder-row">
+              <PagedRows :key="reminderFilter" :rows="visibleReminders" v-slot="{ items }">
+              <div v-for="item in items" :key="item.id" class="reminder-row">
                 <span class="feature-icon" :class="item.status === 'failed' ? 'danger' : item.status === 'missed' ? 'warning' : 'accent'">
                   <Bell :size="17" />
                 </span>
@@ -478,6 +534,7 @@ onUnmounted(() => {
                 <button v-else-if="item.status !== 'sending' && item.status !== 'cancelled'" class="button quiet small"
                   :disabled="busy" @click="readReminder(item)">{{ item.readAt ? '标记未读' : '标记已读' }}</button>
               </div>
+              </PagedRows>
             </div>
             <div v-else class="empty"><span class="feature-icon accent"><Bell :size="25" /></span><h3>暂无提醒</h3></div>
           </section>
@@ -515,6 +572,6 @@ onUnmounted(() => {
     </div>
   </div>
   <div v-if="notice" class="toast" role="status"><Check :size="17" /> {{ notice }}</div>
-  <WorkspaceEditor v-if="editor" :editor="editor" :snapshot="data" @close="editor = null"
+  <WorkspaceEditor v-if="editor && settings?.session" :key="settings.session" :session="settings.session" :editor="editor" :snapshot="data" @close="editor = null"
     @saved="(message) => { editor = null; inform(message); refresh(); }" />
 </template>

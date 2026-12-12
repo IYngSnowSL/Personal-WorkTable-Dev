@@ -87,6 +87,8 @@ svg { flex: none; vertical-align: middle; }
 .brand strong { font-size: 13px; font-weight: 690; letter-spacing: -.1px; }
 .brand small { margin-top: 3px; color: var(--muted); font-size: 11px; }
 .sidebar nav { display: grid; gap: 5px; }
+.sidebar { overflow-y: auto; }
+.calendar-chip.lesson { color: var(--success); background: var(--success-tint); }
 .nav-item { position: relative; display: flex; align-items: center; gap: 11px; width: 100%; min-height: 42px; padding: 0 11px; border: 1px solid transparent; border-radius: 3px; background: transparent; text-align: left; color: var(--muted); }
 .nav-item:not(:disabled):hover { background: var(--hover); color: var(--text); }
 .nav-item.current { background: var(--accent-tint); color: var(--accent); font-weight: 650; }

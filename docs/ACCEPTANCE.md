@@ -5,9 +5,9 @@
 ## 交付阶段
 
 1. 首版打通 Windows x64 安装、SQLite 工作区、工作台、收集箱、待办、月历和提醒，交付两种备份恢复方式及进程内助手 V1 契约。
-2. 根据首版使用反馈加入 Markdown 笔记和每日心得，实现自动保存、中文搜索及标准 Markdown 导出。若引入附件，升级备份格式并验证旧版备份恢复。
-3. 从真实任务数据补基础项目与独立统计页。采用显式的统计区间，任务完成时间与到期时间分开。
-4. 外部助手、外部资料导入、重复事项和复杂日历视图按后续使用反馈排期。
+2. 0.1.2 优先修复恢复互斥与中断提醒，改善大列表和月历性能。
+3. 0.2.0 同期交付 Markdown 笔记和课表，核对中文搜索、导出、教学周与单双周、首页和月历联动以及旧版升级恢复。
+4. 0.3.0 起依次交付每日心得、项目、统计和自动化能力。详见[开发计划](ROADMAP.md)。
 
 ## 首版验收方法
 
@@ -34,6 +34,8 @@ $env:PWS_TEST_NOTIFICATION = '1'
 npm run test:desktop
 ```
 
-升级测试使用 [tests/upgrade.test.cjs](../tests/upgrade.test.cjs)。选择没有其他 Personal Workspace 安装的测试环境。新建 `Personal-Workspace-Validation-<32位小写十六进制编号>` 临时目录，把绝对路径赋给 `PWS_TRIAL`。将 0.1.0 安装在该目录的 `app` 子目录，运行 `node --test tests/upgrade.test.cjs` 创建测试数据。将 0.1.1 安装到相同位置，再运行相同命令核对计划和截止。最后卸载测试实例，核对 `data/workspace.sqlite` 仍可读取。
+工作区升级测试使用 [tests/upgrade.test.cjs](../tests/upgrade.test.cjs)。新建 `Personal-Workspace-Validation-<32位小写十六进制编号>` 临时目录，把绝对路径赋给 `PWS_TRIAL`。设置 `PWS_INITIAL_VERSION=0.1.2` 并让 `PWS_EXECUTABLE` 指向对应的程序，运行 `node --test tests/upgrade.test.cjs` 创建数据。将 `PWS_EXECUTABLE` 指向 0.2.0 程序，再运行一次核对计划、截止和升级前保护副本。安装器原位升级和卸载需另测。
+
+0.2.0 的 [课表与笔记桌面回归](../tests/study.test.cjs) 已并入 `npm run test:desktop`。测试包含单双周、时间冲突提示、月历改课、公式与代码预览、Markdown 导出、删除目录、切页与退出前保存、同路径备份还原和最小窗口宽度。
 
 桌面回归通过 `--user-data-dir` 隔离配置，不写用户的登录启动项。测试将页面网络设置为离线，没有断开整台电脑的网络连接。模拟二次启动和调度器唤醒仍须配合真实登录与休眠手工检查。

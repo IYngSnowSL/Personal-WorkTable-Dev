@@ -32,11 +32,24 @@ export function parseTimeInput(input: string): number {
   return value;
 }
 
+const formats = new Map<string, Intl.DateTimeFormat>();
+export function resetDateFormats() { formats.clear(); }
+
+export function formatDate(date: Date, mode: 'time' | 'day' | 'weekday'): string {
+  const year = date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
+  const key = mode + year;
+  let formatter = formats.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('zh-CN', mode === 'time'
+      ? { year, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }
+      : { year, month: 'long', day: 'numeric', weekday: mode === 'weekday' ? 'long' : undefined });
+    formats.set(key, formatter);
+  }
+  return formatter.format(date);
+}
+
 export function formatTime(timestamp: number): string {
-  return new Intl.DateTimeFormat('zh-CN', {
-    year: new Date(timestamp).getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
-    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
-  }).format(timestamp);
+  return formatDate(new Date(timestamp), 'time');
 }
 
 export function taskFlags(task: Task, today: string) {
@@ -52,4 +65,30 @@ export function taskFlags(task: Task, today: string) {
 export function onDay(event: CalendarEvent, day: string): boolean {
   if (event.allDay) return event.startDate <= day && event.endDate >= day;
   return event.startsAt < dayDate(addDays(day, 1)).getTime() && event.endsAt > dayDate(day).getTime();
+}
+
+export function calendarGrid(month: string, tasks: Task[], events: CalendarEvent[]) {
+  const first = month + '-01';
+  const offset = (dayDate(first).getDay() + 6) % 7;
+  const grid = Array.from({ length: 42 }, (_, i) => ({
+    day: addDays(first, i - offset), tasks: [] as Task[], events: [] as CalendarEvent[],
+  }));
+  const byDay = new Map(grid.map(({ day }, i) => [day, i]));
+  for (const task of tasks) {
+    if (!task.dueDate || task.status === 'cancelled') continue;
+    const i = byDay.get(task.dueDate);
+    if (i !== undefined) grid[i].tasks.push(task);
+  }
+  const low = grid[0].day, high = grid[grid.length - 1].day;
+  const from = +dayDate(low), until = +dayDate(addDays(high, 1));
+  for (const event of events) {
+    if (event.allDay ? event.startDate > high || event.endDate < low
+      : event.startsAt >= until || event.endsAt <= from) continue;
+    const start = event.allDay ? event.startDate : localDay(new Date(event.startsAt));
+    // Timed events are half-open. Midnight belongs only to the preceding day.
+    const end = event.allDay ? event.endDate : localDay(new Date(event.endsAt - 1));
+    const last = byDay.get(end > high ? high : end)!;
+    for (let i = byDay.get(start < low ? low : start)!; i <= last; i++) grid[i].events.push(event);
+  }
+  return grid;
 }

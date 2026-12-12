@@ -1,7 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, lstatSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import * as check from './validation';
 import { InputError } from './validation';
+import { School } from './school';
+import { validateNotes } from './notes';
 
 export const DATABASE_NAME = 'workspace.sqlite';
 const APPLICATION_ID = 0x50575331;
@@ -54,6 +58,37 @@ const migrations = [
     CREATE INDEX reminders_due ON reminders(status, fire_at, id);
     CREATE INDEX reminders_task ON reminders(task_id);
     CREATE INDEX reminders_event ON reminders(event_id);
+  `,
+  `
+    CREATE TABLE terms (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL, start TEXT NOT NULL UNIQUE,
+      weeks INTEGER NOT NULL CHECK (weeks BETWEEN 1 AND 52)
+    ) STRICT;
+    CREATE TABLE courses (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      term_id INTEGER NOT NULL REFERENCES terms(id) ON DELETE RESTRICT,
+      title TEXT NOT NULL, teacher TEXT NOT NULL, room TEXT NOT NULL,
+      weekday INTEGER NOT NULL CHECK (weekday BETWEEN 1 AND 7),
+      start TEXT NOT NULL, end TEXT NOT NULL CHECK (end > start),
+      first_week INTEGER NOT NULL CHECK (first_week >= 1),
+      last_week INTEGER NOT NULL CHECK (last_week BETWEEN first_week AND 52),
+      cycle TEXT NOT NULL CHECK (cycle IN ('all','odd','even'))
+    ) STRICT;
+    CREATE INDEX course_weekday ON courses(term_id, weekday, start);
+    CREATE TABLE folders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE COLLATE NOCASE
+    ) STRICT;
+    CREATE TABLE notes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
+      title TEXT NOT NULL, body TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0)
+    ) STRICT;
+    CREATE INDEX notes_modified ON notes(updated_at DESC, id DESC);
+    CREATE INDEX notes_folder ON notes(folder_id, updated_at DESC, id DESC);
   `,
 ];
 
@@ -133,6 +168,10 @@ function validateExisting(db: DatabaseSync): number {
       throw new InputError('待发送提醒缺少有效的关联事项。');
     }
   }
+  if (version >= 2) {
+    new School(db).read();
+    validateNotes(db);
+  }
   return version;
 }
 
@@ -145,6 +184,14 @@ export function openDatabase(path: string, create: boolean): DatabaseSync {
     const version = existed ? validateExisting(db) : 0;
     db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;');
     if (version < migrations.length) {
+      if (version > 0) {
+        const dir = join(dirname(path), 'protection');
+        mkdirSync(dir, { recursive: true });
+        if (lstatSync(dir).isSymbolicLink()) throw new InputError('保护备份目录不能是快捷路径。');
+        const file = join(dir, 'before-upgrade-' + randomUUID() + '.pwsbackup');
+        db.prepare('VACUUM INTO ?').run(file);
+        validateBackup(file).close();
+      }
       transaction(db, () => {
         for (const migration of migrations.slice(version)) db.exec(migration);
         db.exec('PRAGMA application_id=' + APPLICATION_ID + '; PRAGMA user_version=' + migrations.length);

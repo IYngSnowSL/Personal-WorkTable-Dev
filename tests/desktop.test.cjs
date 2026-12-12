@@ -166,8 +166,35 @@ test('桌面端在隔离工作区完成任务、月历、托盘与两种恢复',
   assert.equal(fs.existsSync(join(workspace, 'protection')), false);
   await dialogRoutes(application, workspace, backup);
   await click(page, '设置');
+  const priorSession = await page.evaluate(async () => (await window.workspace.request('settings')).value.session);
+  await application.evaluate(() => {
+    const sqlite = process.getBuiltinModule('node:sqlite');
+    const backup = sqlite.backup;
+    sqlite.backup = async (...args) => {
+      sqlite.backup = backup;
+      await new Promise(resolve => {
+        globalThis.releaseCopy = resolve;
+        setTimeout(resolve, 15000).unref();
+      });
+      return backup(...args);
+    };
+  });
   await click(page, '替换当前工作区');
+  try {
+    await application.evaluate(async () => {
+      for (let i = 0; i < 100 && !globalThis.releaseCopy; i++) await new Promise(r => setTimeout(r, 30));
+      if (!globalThis.releaseCopy) throw Error('没有进入备份复制阶段');
+    });
+    assert.equal(await page.locator('.app-shell').evaluate(el => el.inert), true);
+    await page.keyboard.press('Control+n');
+    assert.equal(await page.locator('dialog[open]').count(), 0);
+  } finally {
+    await application.evaluate(() => globalThis.releaseCopy?.());
+  }
   await page.getByRole('status').filter({ hasText: '工作区已替换' }).waitFor();
+  const stale = await page.evaluate((session) => window.workspace.request('deleteTask', 1, session), priorSession);
+  assert.equal(stale.ok, false);
+  assert.match(stale.message, /工作区已变更/);
   assert.ok(fs.readdirSync(join(workspace, 'protection')).some((file) => file.endsWith('.pwsbackup')));
   await dialogRoutes(application, restored, backup);
   await click(page, '恢复到新目录');
@@ -197,7 +224,7 @@ test('桌面端在隔离工作区完成任务、月历、托盘与两种恢复',
       const task = snapshot.value.tasks.find((item) => item.title === '完成实验报告初稿');
       const result = await window.workspace.request('saveReminder', {
         entity: { kind: 'task', id: task.id }, fireAt: Date.now() + 2000,
-      });
+      }, (await window.workspace.request('settings')).value.session);
       return result.value.id;
     });
     let status = 'pending';

@@ -6,7 +6,8 @@ import { localDay, parseTimeInput, timeInput } from '../shared/dates';
 import { priorityLabels, statusLabels } from './presentation';
 import type { Editor } from './editor';
 
-const props = defineProps<{ editor: Editor; snapshot: Snapshot }>();
+const props = defineProps<{ editor: Editor; snapshot: Snapshot; session: string }>();
+const session = props.session;
 const emit = defineEmits<{ close: []; saved: [message: string] }>();
 const dialog = ref<HTMLDialogElement>();
 const task = props.editor.kind === 'task' ? props.editor.value : null;
@@ -42,7 +43,8 @@ const reminderOptions = computed(() => [
   ...props.snapshot.events.map((item) => ({ key: 'event:' + item.id, label: '日程 · ' + item.title })),
 ]);
 const initialEntity = props.editor.kind === 'reminder' ? props.editor.entity : undefined;
-const target = ref(initialEntity ? initialEntity.kind + ':' + initialEntity.id : reminderOptions.value[0]?.key ?? '');
+const target = ref(initialEntity ? initialEntity.kind + ':' + initialEntity.id :
+  props.editor.kind === 'reminder' ? reminderOptions.value[0]?.key ?? '' : '');
 const canRemind = computed(() => props.editor.kind !== 'task' || status.value === 'todo' || status.value === 'doing');
 const heading = computed(() => {
   if (props.editor.kind === 'reminder') return '新建提醒';
@@ -76,7 +78,7 @@ async function save() {
           inbox: inbox.value, planDate: planDate.value || null, dueDate: dueDate.value || null,
         },
         reminderAt: addReminder.value && canRemind.value ? parseTimeInput(reminderAt.value) : null,
-      });
+      }, session);
       if (!result.ok) throw new Error(result.message);
     } else if (props.editor.kind === 'event') {
       const eventTiming = allDay.value
@@ -86,12 +88,12 @@ async function save() {
         id: event?.id ?? null,
         event: { title: title.value, details: details.value, taskId: taskId.value, ...eventTiming },
         reminderAt: addReminder.value ? parseTimeInput(reminderAt.value) : null,
-      });
+      }, session);
       if (!result.ok) throw new Error(result.message);
     } else {
       const result = await bridge.request('saveReminder', {
         entity: selectedEntity(), fireAt: parseTimeInput(reminderAt.value),
-      });
+      }, session);
       if (!result.ok) throw new Error(result.message);
     }
     emit('saved', '已保存');
@@ -112,8 +114,8 @@ async function remove() {
   error.value = '';
   try {
     const result = task
-      ? await window.workspace.request('deleteTask', task.id)
-      : await window.workspace.request('deleteEvent', event!.id);
+      ? await window.workspace.request('deleteTask', task.id, session)
+      : await window.workspace.request('deleteEvent', event!.id, session);
     if (!result.ok) throw new Error(result.message);
     emit('saved', '已删除');
   } catch (failure) {

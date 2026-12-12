@@ -23,6 +23,8 @@ const backupFilter = [{ name: 'Personal Workspace 备份', extensions: ['pwsback
 let window: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let quitting = false;
+let notePending = false;
+let quitAfterSave = false;
 let pendingEntity: EntityRef | null = null;
 let dialogOpen = false;
 let loginIssue: string | null = null;
@@ -81,8 +83,10 @@ function openWindow(show: boolean): BrowserWindow {
   panel.webContents.session.setPermissionRequestHandler((_source, _permission, callback) => callback(false));
   panel.webContents.session.setPermissionCheckHandler(() => false);
   panel.on('close', (event) => {
-    if (quitting || !tray) return;
+    if (quitting) return;
+    if (!tray && !notePending) return;
     event.preventDefault();
+    if (!tray) { app.quit(); return; }
     panel.hide();
   });
   panel.on('closed', () => { if (window === panel) window = null; });
@@ -203,6 +207,36 @@ function registerIpc(): void {
       return settings;
     },
     snapshot: () => workspaces.service().snapshot(),
+    notes: input => workspaces.service().notes.list(input),
+    note: input => workspaces.service().notes.get(input),
+    saveNote: input => workspaces.service().notes.save(input),
+    deleteNote: input => workspaces.service().notes.remove(input),
+    saveFolder: input => workspaces.service().notes.folder(input),
+    deleteFolder: input => workspaces.service().notes.deleteFolder(input),
+    exportNote: input => useDialog(async parent => {
+      const service = workspaces.service();
+      const note = service.notes.get(input);
+      const name = note.title.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 100);
+      const selected = await dialog.showSaveDialog(parent, {
+        title: '导出 Markdown', defaultPath: name + '.md', filters: [{name:'Markdown', extensions:['md']}],
+      });
+      if (selected.canceled || !selected.filePath) return null;
+      return workspaces.exportMarkdown(service.session, note.id, selected.filePath);
+    }),
+    noteState: input => {
+      if (input !== 'pending' && input !== 'saved' && input !== 'failed') throw new check.InputError('笔记状态无效。');
+      notePending = input !== 'saved';
+      if (quitAfterSave && input !== 'pending') {
+        quitAfterSave = false;
+        if (input === 'saved') setImmediate(() => app.quit());
+        else openWindow(true);
+      }
+    },
+    timetable: () => workspaces.service().school.read(),
+    saveTerm: input => workspaces.service().school.saveTerm(input),
+    saveCourse: input => workspaces.service().school.saveCourse(input),
+    deleteTerm: input => workspaces.service().school.deleteTerm(input),
+    deleteCourse: input => workspaces.service().school.deleteCourse(input),
     saveTask: (input) => {
       const row = check.record(input);
       const service = workspaces.service();
@@ -274,10 +308,13 @@ function registerIpc(): void {
       return result;
     }),
   };
-  const mutations = new Set<keyof Requests>([
+  const sessionRequests = new Set<keyof Requests>([
+    'exportNote', 'noteState',
+    'notes', 'note', 'saveNote', 'deleteNote', 'saveFolder', 'deleteFolder',
+    'saveTerm', 'saveCourse', 'deleteTerm', 'deleteCourse',
     'saveTask', 'statusTask', 'deleteTask', 'saveEvent', 'deleteEvent', 'saveReminder', 'cancelReminder', 'readReminder',
   ]);
-  ipcMain.handle('workspace.request', async (event, key: unknown, input: unknown): Promise<Result<unknown>> => {
+  ipcMain.handle('workspace.request', async (event, key: unknown, input: unknown, session: unknown): Promise<Result<unknown>> => {
     const frame = event.senderFrame;
     const main = event.sender.mainFrame;
     if (event.sender !== window?.webContents || !frame || frame.routingId !== main.routingId ||
@@ -287,8 +324,8 @@ function registerIpc(): void {
     }
     try {
       const operation = key as keyof Requests;
+      if (sessionRequests.has(operation)) workspaces.forSession(session);
       const value = await handlers[operation](input);
-      if (mutations.has(operation)) changed();
       return { ok: true, value };
     } catch (error) {
       if (error instanceof check.InputError) return { ok: false, message: error.message };
@@ -305,6 +342,12 @@ if (!app.requestSingleInstanceLock()) {
   app.on('activate', () => openWindow(true));
   app.on('window-all-closed', () => { if (!tray) app.quit(); });
   app.on('before-quit', (event) => {
+    if (notePending && window && !window.isDestroyed() && !window.webContents.isCrashed()) {
+      event.preventDefault();
+      quitAfterSave = true;
+      window.webContents.send('workspace.flush');
+      return;
+    }
     if (workspaces.working()) {
       event.preventDefault();
       return;

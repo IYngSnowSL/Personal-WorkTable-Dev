@@ -2,11 +2,13 @@
   "name": "personal-workspace",
   "productName": "Personal Workspace",
   "description": "离线的 Windows 个人工作台",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "author": "Personal Workspace",
   "private": true,
   "main": "out/electron/main/index.js",
-  "engines": { "node": ">=24.11.0" },
+  "engines": {
+    "node": ">=24.11.0"
+  },
   "scripts": {
     "setup:electron": "install-electron",
     "build:main": "tsc -p tsconfig.electron.json",
@@ -14,15 +16,20 @@
     "typecheck": "tsc -p tsconfig.electron.json --noEmit && vue-tsc -p tsconfig.renderer.json --noEmit",
     "start": "npm run build && electron .",
     "test": "npm run build:main && node --test tests/workspace.test.cjs",
-    "test:desktop": "node --test tests/desktop.test.cjs",
+    "test:desktop": "node --test --test-concurrency=1 tests/desktop.test.cjs tests/study.test.cjs",
     "dist": "npm run build && electron-builder --win nsis --x64 --publish never"
   },
   "devDependencies": {
+    "@types/markdown-it": "14.2.0",
     "@types/node": "24.10.1",
     "@vitejs/plugin-vue": "6.0.4",
+    "@vscode/markdown-it-katex": "1.1.2",
     "electron": "45.7.0",
     "electron-builder": "26.18.0",
+    "highlight.js": "11.12.0",
+    "katex": "0.16.47",
     "lucide-vue-next": "0.577.0",
+    "markdown-it": "14.3.3",
     "playwright-core": "1.57.0",
     "typescript": "5.9.3",
     "vite": "7.3.1",
@@ -31,9 +38,19 @@
   },
   "build": {
     "appId": "local.personalworkspace.desktop",
-    "directories": { "output": "release" },
-    "files": ["out/**", "assets/**", "package.json"],
-    "win": { "target": "nsis", "icon": "assets/workspace.ico", "signExecutable": false },
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**",
+      "assets/**",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "assets/workspace.ico",
+      "signExecutable": false
+    },
     "nsis": {
       "artifactName": "Personal-Workspace-Setup-${version}-${arch}.${ext}",
       "oneClick": false,
@@ -41,7 +58,10 @@
       "allowElevation": false,
       "allowToChangeInstallationDirectory": true,
       "deleteAppDataOnUninstall": false,
-      "installerLanguages": ["zh_CN", "en_US"]
+      "installerLanguages": [
+        "zh_CN",
+        "en_US"
+      ]
     }
   }
 }

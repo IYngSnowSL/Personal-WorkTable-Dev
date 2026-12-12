@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import type {
   CalendarEvent, EntityRef, Reminder, ReminderStatus, Snapshot, Task, TaskStatus,
 } from '../shared/model';
 import { transaction } from './database';
 import * as check from './validation';
+import { School } from './school';
+import { Notes } from './notes';
 
 type Row = Record<string, SQLOutputValue>;
 export const RECOVERY_MS = 72 * 60 * 60 * 1000;
@@ -39,7 +42,15 @@ function toReminder(row: Row): Reminder {
 }
 
 export class WorkspaceService {
-  constructor(readonly db: DatabaseSync, private readonly now: () => number = Date.now) {}
+  readonly session = randomUUID();
+
+  readonly school: School;
+  readonly notes: Notes;
+
+  constructor(readonly db: DatabaseSync, private readonly now: () => number = Date.now) {
+    this.school = new School(db);
+    this.notes = new Notes(db, now, run => this.atomic(run));
+  }
 
   close(): void { this.db.close(); }
 

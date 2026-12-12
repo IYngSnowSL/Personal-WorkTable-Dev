@@ -1,3 +1,6 @@
+import type { Term, TermDraft, Course, CourseDraft, Timetable } from './timetable';
+import type { NoteList, NoteQuery, NoteDraft, Note, Folder, FolderDraft } from './notes';
+
 export type TaskStatus = 'todo' | 'doing' | 'done' | 'cancelled';
 export type Priority = 'low' | 'normal' | 'high';
 export type ReminderStatus = 'pending' | 'sending' | 'sent' | 'missed' | 'uncertain' | 'failed' | 'cancelled';
@@ -34,12 +37,25 @@ export type Reminder = {
   readAt: number | null;
 };
 export type Snapshot = { tasks: Task[]; events: CalendarEvent[]; reminders: Reminder[] };
-export type Settings = { directory: string | null; login: boolean; issue: string | null };
+export type Settings = { directory: string | null; session: string | null; login: boolean; issue: string | null };
 export type RestoreMode = 'new' | 'replace';
 export type RestoreResult = { directory: string; safetyBackup: string | null };
 export type Result<T> = { ok: true; value: T } | { ok: false; message: string };
 
 export interface Requests {
+  notes: { input: NoteQuery; output: NoteList };
+  note: { input: number; output: Note };
+  saveNote: { input: NoteDraft; output: Note };
+  deleteNote: { input: Pick<Note, 'id' | 'revision'>; output: void };
+  saveFolder: { input: FolderDraft; output: Folder };
+  deleteFolder: { input: number; output: void };
+  exportNote: { input: number; output: string | null };
+  noteState: { input: 'pending' | 'saved' | 'failed'; output: void };
+  timetable: { input: undefined; output: Timetable };
+  saveTerm: { input: TermDraft; output: Term };
+  saveCourse: { input: CourseDraft; output: Course };
+  deleteTerm: { input: number; output: void };
+  deleteCourse: { input: number; output: void };
   settings: { input: undefined; output: Settings };
   choose: { input: undefined; output: Settings };
   login: { input: boolean; output: Settings };
@@ -57,7 +73,8 @@ export interface Requests {
 }
 
 export interface WorkspaceBridge {
-  request<K extends keyof Requests>(key: K, input: Requests[K]['input']): Promise<Result<Requests[K]['output']>>;
+  request<K extends keyof Requests>(key: K, input: Requests[K]['input'], session?: string | null): Promise<Result<Requests[K]['output']>>;
   onChanged(callback: () => void): () => void;
+  onFlush(callback: () => void): () => void;
   onOpenEntity(callback: (entity: EntityRef) => void): () => void;
 }

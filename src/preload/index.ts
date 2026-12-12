@@ -2,7 +2,12 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { EntityRef, WorkspaceBridge } from '../shared/model';
 
 const bridge: WorkspaceBridge = {
-  request: (key, input) => ipcRenderer.invoke('workspace.request', key, input),
+  request: (key, input, session) => ipcRenderer.invoke('workspace.request', key, input, session),
+  onFlush(callback) {
+    const listener = () => callback();
+    ipcRenderer.on('workspace.flush', listener);
+    return () => ipcRenderer.removeListener('workspace.flush', listener);
+  },
   onChanged(callback) {
     const listener = () => callback();
     ipcRenderer.on('workspace.changed', listener);

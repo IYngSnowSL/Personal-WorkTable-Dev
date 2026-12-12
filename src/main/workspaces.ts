@@ -78,7 +78,14 @@ export class Workspaces {
   }
 
   settings(): Settings {
-    return { directory: this.current ? this.prefs.directory : null, login: this.prefs.login, issue: this.issue };
+    return { directory: this.current ? this.prefs.directory : null, session: this.current?.session ?? null,
+      login: this.prefs.login, issue: this.issue };
+  }
+
+  forSession(session: unknown): WorkspaceService {
+    const current = this.service();
+    if (session !== current.session) throw new InputError('工作区已变更，请重新打开要编辑的内容。');
+    return current;
   }
 
   available(): WorkspaceService | null { return this.busy ? null : this.current; }
@@ -147,6 +154,23 @@ export class Workspaces {
     return this.settings();
   }
 
+  exportMarkdown(session: unknown, noteId: unknown, target: string) {
+    const note = this.forSession(session).notes.get(noteId);
+    const path = target.toLowerCase().endsWith('.md') ? target : target + '.md';
+    const destination = join(this.userDirectory(dirname(path)), basename(path));
+    if (isSymbolic(destination) || (path !== target && existsSync(destination))) {
+      throw new InputError('请直接选择目标 .md 文件再导出。');
+    }
+    const stage = tempBeside(destination);
+    try {
+      writeFileSync(stage, note.body, { encoding: 'utf8', flag: 'wx' });
+      renameSync(stage, destination);
+      return destination;
+    } finally {
+      rmSync(stage, { force: true });
+    }
+  }
+
   async backup(target: string): Promise<string> {
     const workspace = this.service();
     const withExtension = target.toLowerCase().endsWith(BACKUP_EXTENSION) ? target : target + BACKUP_EXTENSION;
@@ -209,6 +233,8 @@ export class Workspaces {
           }
         }
         this.current = this.open(directory, false);
+        // Delivery callbacks are tied to the closed connection and can no longer settle these rows.
+        this.current.recoverInterrupted();
         this.report(error);
         throw new InputError('恢复中断，已继续使用恢复前的工作区。');
       }
