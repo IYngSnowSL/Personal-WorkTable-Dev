@@ -43,7 +43,23 @@ test('Windows 安装升级后重新打开同一份工作区', { timeout: 40000 }
   await page.getByText(title, { exact: true }).click();
   assert.equal(await page.getByLabel('计划日').inputValue(), '2026-12-11');
   assert.equal(await page.getByLabel('截止日期', { exact: true }).inputValue(), '2026-12-18');
-  if (!initial && version === '0.2.0') {
+  if (initial && version === '0.2.0') {
+    const result = await page.evaluate(async () => {
+      const {session} = (await window.workspace.request('settings')).value;
+      async function save(key,input) {
+        const res = await window.workspace.request(key,input,session);
+        if (!res.ok) throw Error(res.message);
+        return res.value;
+      }
+      const term = await save('saveTerm',{id:null,name:'秋季学期',start:'2026-09-07',weeks:16});
+      for (const weekday of [1,3]) await save('saveCourse',{id:null,termId:term.id,weekday,title:'高数',
+        teacher:'陈老师',room:'教室'+weekday,firstWeek:1,lastWeek:16,start:'08:00',end:'09:40',cycle:'all'});
+      const note = await save('saveNote',{id:null,folderId:null,title:'复习',revision:null,body:'初稿'});
+      return save('saveNote',{...note,body:'保留修订后的正文'});
+    });
+    assert.equal(result.revision,2);
+  }
+  if (!initial && (version === '0.2.0' || version === '0.2.1')) {
     const { readdirSync } = require('node:fs');
     const { validateBackup } = require('../out/electron/main/database');
     const protection = join(folder,'protection');
@@ -51,8 +67,20 @@ test('Windows 安装升级后重新打开同一份工作区', { timeout: 40000 }
     assert.equal(files.length,1);
     const db = validateBackup(join(protection,files[0]));
     try {
-      assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1);
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version, version === '0.2.0' ? 1 : 2);
       assert.equal(db.prepare('SELECT title FROM tasks').get().title, title);
+      if (version === '0.2.1') {
+        assert.equal(db.prepare('SELECT count(*) AS n FROM courses').get().n,2);
+        const [table,note] = await page.evaluate(async () => {
+          const {session} = (await window.workspace.request('settings')).value;
+          return [(await window.workspace.request('timetable')).value,(await window.workspace.request('note',1,session)).value];
+        });
+        assert.deepEqual(table.courses.map(c=>[c.id,c.title,c.room,c.start,c.end,c.periodFrom]),
+          [[1,'高数','教室1','08:00','09:40',null],[2,'高数','教室3','08:00','09:40',null]]);
+        assert.notEqual(table.courses[0].groupId,table.courses[1].groupId);
+        assert.equal(note.body,'保留修订后的正文');
+        assert.equal(note.revision,2);
+      }
     } finally { db.close(); }
   }
   t.diagnostic(version + ' 已在默认沙箱下读取测试待办。');

@@ -48,7 +48,7 @@ export class WorkspaceService {
   readonly notes: Notes;
 
   constructor(readonly db: DatabaseSync, private readonly now: () => number = Date.now) {
-    this.school = new School(db);
+    this.school = new School(db, run => this.atomic(run));
     this.notes = new Notes(db, now, run => this.atomic(run));
   }
 

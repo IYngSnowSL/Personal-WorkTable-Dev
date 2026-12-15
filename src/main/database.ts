@@ -90,6 +90,26 @@ const migrations = [
     CREATE INDEX notes_modified ON notes(updated_at DESC, id DESC);
     CREATE INDEX notes_folder ON notes(folder_id, updated_at DESC, id DESC);
   `,
+  `
+    CREATE TABLE schedules (
+      term_id INTEGER NOT NULL REFERENCES terms(id) ON DELETE CASCADE,
+      from_week INTEGER NOT NULL CHECK(from_week BETWEEN 1 AND 52),
+      periods TEXT NOT NULL,
+      PRIMARY KEY(term_id, from_week)
+    ) STRICT;
+    CREATE TABLE course_rules (
+      course_id INTEGER PRIMARY KEY REFERENCES courses(id) ON DELETE CASCADE,
+      group_id TEXT NOT NULL,
+      week_spec TEXT NOT NULL,
+      period_from INTEGER, period_to INTEGER,
+      CHECK ((period_from IS NULL AND period_to IS NULL) OR
+        (period_from IS NOT NULL AND period_to IS NOT NULL AND
+          period_from >= 1 AND period_to BETWEEN period_from AND 24))
+    ) STRICT;
+    CREATE INDEX course_group ON course_rules(group_id);
+    INSERT INTO course_rules(course_id, group_id, week_spec)
+      SELECT id, 'legacy-' || id, first_week || '-' || last_week FROM courses;
+  `,
 ];
 
 export function transaction<T>(db: DatabaseSync, run: () => T): T {
@@ -169,7 +189,7 @@ function validateExisting(db: DatabaseSync): number {
     }
   }
   if (version >= 2) {
-    new School(db).read();
+    new School(db, run => transaction(db,run)).read(version);
     validateNotes(db);
   }
   return version;

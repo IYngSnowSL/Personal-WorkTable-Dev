@@ -2,7 +2,7 @@
   "name": "personal-workspace",
   "productName": "Personal Workspace",
   "description": "离线的 Windows 个人工作台",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": "Personal Workspace",
   "private": true,
   "main": "out/electron/main/index.js",

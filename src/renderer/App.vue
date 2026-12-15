@@ -37,7 +37,7 @@ const settings = ref<Settings | null>(null);
 const data = shallowRef<Snapshot>({ tasks: [], events: [], reminders: [] });
 const today = ref(localDay());
 const calendarDay = ref(today.value);
-const schedule = shallowRef<Timetable>({ terms: [], courses: [] });
+const schedule = shallowRef<Timetable>({ terms: [], courses: [], stamp:'' });
 const timetablePage = ref<InstanceType<typeof TimetablePage>>();
 const notesPage = ref<InstanceType<typeof NotesPage>>();
 const focusCourse = ref<{course: Course; day: string} | null>(null);
@@ -49,6 +49,11 @@ const busy = ref(false);
 const editor = ref<Editor | null>(null);
 const nextEntity = ref<EntityRef | null>(null);
 const theme = ref(localStorage.getItem('workspace-theme') === 'dark' ? 'dark' : 'light');
+const reduced = ref(localStorage.getItem('workspace-motion') === 'reduce');
+watch(reduced, value => {
+  document.documentElement.dataset.motion = value ? 'reduce' : 'system';
+  localStorage.setItem('workspace-motion',document.documentElement.dataset.motion);
+}, {immediate:true});
 const quickTitle = ref('');
 const query = ref('');
 const filter = ref<'all' | 'active' | 'overdue' | TaskStatus>('all');
@@ -167,7 +172,7 @@ async function refresh() {
     if (!state.ok) throw new Error(state.message);
     if (current !== revision) return;
     if (state.value.session !== settings.value?.session) {
-      schedule.value = { terms: [], courses: [] };
+      schedule.value = { terms: [], courses: [], stamp:'' };
       scheduleSession = null;
       focusCourse.value = null;
       data.value = { tasks: [], events: [], reminders: [] };
@@ -282,6 +287,7 @@ function chooseWorkspace() {
 }
 
 function keyboard(event: KeyboardEvent) {
+  if (event.isComposing || event.defaultPrevented) return;
   if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'n' && settings.value?.directory && !editor.value && !busy.value) {
     event.preventDefault();
     if (document.querySelector('dialog[open]')) return;
@@ -549,6 +555,9 @@ onUnmounted(() => {
                 <div class="setting-item"><div><strong>登录时启动</strong><p>登录 Windows 后在托盘中检查提醒。</p></div>
                   <label class="switch"><input type="checkbox" aria-label="登录时启动" :disabled="busy" :checked="settings.login"
                     @change="run('login', ($event.target as HTMLInputElement).checked)"><span></span></label>
+                </div>
+                <div class="setting-item"><div><strong>减少动效</strong><p>关闭课表切换和控件过渡。默认跟随系统。</p></div>
+                  <label class="switch"><input type="checkbox" aria-label="减少动效" v-model="reduced"><span></span></label>
                 </div>
               </div>
             </section>

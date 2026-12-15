@@ -1,4 +1,4 @@
-import type { Term, TermDraft, Course, CourseDraft, Timetable } from './timetable';
+import type { Term, TermDraft, Course, CourseDraft, Timetable, ScheduleChange, CourseBatch, BatchResult } from './timetable';
 import type { NoteList, NoteQuery, NoteDraft, Note, Folder, FolderDraft } from './notes';
 
 export type TaskStatus = 'todo' | 'doing' | 'done' | 'cancelled';
@@ -54,6 +54,9 @@ export interface Requests {
   timetable: { input: undefined; output: Timetable };
   saveTerm: { input: TermDraft; output: Term };
   saveCourse: { input: CourseDraft; output: Course };
+  saveSchedule: { input: ScheduleChange; output: Timetable };
+  pasteTable: { input: undefined; output: void };
+  saveCourses: { input: CourseBatch; output: BatchResult };
   deleteTerm: { input: number; output: void };
   deleteCourse: { input: number; output: void };
   settings: { input: undefined; output: Settings };

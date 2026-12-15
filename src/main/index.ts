@@ -235,6 +235,9 @@ function registerIpc(): void {
     timetable: () => workspaces.service().school.read(),
     saveTerm: input => workspaces.service().school.saveTerm(input),
     saveCourse: input => workspaces.service().school.saveCourse(input),
+    saveSchedule: input => workspaces.service().school.saveSchedule(input),
+    pasteTable: () => { if (window?.isFocused()) window.webContents.paste(); },
+    saveCourses: input => workspaces.service().school.saveCourses(input),
     deleteTerm: input => workspaces.service().school.deleteTerm(input),
     deleteCourse: input => workspaces.service().school.deleteCourse(input),
     saveTask: (input) => {
@@ -311,7 +314,7 @@ function registerIpc(): void {
   const sessionRequests = new Set<keyof Requests>([
     'exportNote', 'noteState',
     'notes', 'note', 'saveNote', 'deleteNote', 'saveFolder', 'deleteFolder',
-    'saveTerm', 'saveCourse', 'deleteTerm', 'deleteCourse',
+    'saveTerm', 'saveCourse', 'saveCourses', 'saveSchedule', 'pasteTable', 'deleteTerm', 'deleteCourse',
     'saveTask', 'statusTask', 'deleteTask', 'saveEvent', 'deleteEvent', 'saveReminder', 'cancelReminder', 'readReminder',
   ]);
   ipcMain.handle('workspace.request', async (event, key: unknown, input: unknown, session: unknown): Promise<Result<unknown>> => {

@@ -89,6 +89,47 @@ test('教学周从周一开始，单双周按学期编号，多时段冲突按�
   assert.equal(overlaps(both, { ...course, id: null, start: '09:40', end:'10:00' }), undefined);
 });
 
+const bellTimes = [{ start:'08:00', end:'08:45' }, { start:'08:55', end:'09:40' }];
+const autumn = { id:1, name:'秋季', start:'2026-09-07', weeks:16, schedules:[
+  { from:1, periods:bellTimes }, { from:6, periods:[{start:'08:15',end:'08:50'}, bellTimes[1]] }
+] };
+const maths = { id:1, termId:1, title:'高等数学', teacher:'陈老师', room:'东楼 301', weekday:1,
+  start:'08:00', end:'09:40', firstWeek:1, lastWeek:16, cycle:'all', weekSpec:'1–8、10–16', periodFrom:1, periodTo:2 };
+
+test('按实际周选取作息，分段周次去重、单双周过滤，手调时间保持原值', () => {
+  const { lessonsOn, parseWeeks } = require('../out/electron/shared/timetable');
+  const fixed = {...maths, id:2, start:'08:05', periodFrom:null, periodTo:null, cycle:'even'};
+  const table = { terms:[autumn], courses:[maths,fixed] };
+  for (const [date, starts] of [['2026-09-07',['08:00']], ['2026-10-05',['08:00']],
+    ['2026-10-12',['08:05','08:15']], ['2026-11-02',[]], ['2026-12-21',['08:05','08:15']], ['2026-12-28',[]]]) {
+    const hits = lessonsOn(table,date);
+    assert.deepEqual(hits.map(x=>x.start),starts,date);
+    assert.ok(hits.every(x=>x.end==='09:40'));
+  }
+  assert.deepEqual(parseWeeks('第1-3、3~5，7周',16), [1,2,3,4,5,7]);
+  for (const s of ['','1-17','4-1','0','2.5','1--3','周次待定']) assert.deepEqual(parseWeeks(s,16),[]);
+});
+
+test('待录时段独立对比，区分精确重复、手调、跨学期冲突和相接边界', () => {
+  const { reviewCourses } = require('../out/electron/shared/timetable');
+  assert.equal(typeof reviewCourses,'function');
+  const other = {...autumn, id:2, start:'2026-10-12'};
+  const manual = {...maths, termId:2, periodFrom:null, periodTo:null, start:'08:05', end:'08:15', weekSpec:'1-2'};
+  const table = {terms:[autumn,other], courses:[manual]};
+  const a = {...maths, id:null}, b = {...a, title:'数据库', weekSpec:'5-10',cycle:'odd'};
+  const c = {...a, title:' 高等数学 ', teacher:'陈老师　', weekSpec:'1-4,5-8,10-16'};
+  const d = {...b, title:'手调', start:'08:05', end:'08:17', periodFrom:null, periodTo:null, weekSpec:'6-7', cycle:'all'};
+  const hits = reviewCourses(table,[a,b,c,d]);
+  assert.deepEqual(hits[0].conflicts.map(x=>x.weeks), [[5,7],[6,7]]);
+  assert.deepEqual(hits[1].conflicts.map(x=>x.weeks), [[5,7],[7]]);
+  assert.equal(hits[2].duplicate,true);
+  assert.deepEqual(hits[3].conflicts.map(x=>x.weeks), [[6,7],[6,7],[7]]);
+  const stored = reviewCourses({terms:[autumn],courses:[maths]},[a, {...a,periodFrom:null,periodTo:null}]);
+  assert.equal(stored[0].duplicate,true);
+  assert.equal(stored[1].duplicate,false);
+  assert.equal(stored[1].conflicts.length,1);
+});
+
 test('课表写入、修改、删除和恢复均按学期校验，拒绝不存在的单双周和损坏时间', async t => {
   const {root, mkdir, cleanups} = fixture(t);
   const work = new Workspaces(join(root,'prefs.json'), () => {});
@@ -108,17 +149,108 @@ test('课表写入、修改、删除和恢复均按学期校验，拒绝不存�
   assert.throws(() => school.saveTerm({...saved, weeks:12}),/周/);
   assert.throws(() => school.deleteTerm(saved.id), /课程/);
   const edited = school.saveCourse({...course,room:'西楼'});
-  assert.deepEqual(school.read(), {terms:[saved], courses:[edited]});
+  const snapshot = school.read();
+  assert.match(snapshot.stamp,/^[a-f0-9]{64}$/);
+  assert.deepEqual(snapshot, {terms:[saved], courses:[edited], stamp:snapshot.stamp});
   const backup = await work.backup(join(root, 'class'));
   school.deleteCourse(course.id);
   school.deleteTerm(saved.id);
-  assert.deepEqual(school.read(), {terms:[], courses:[]});
+  assert.deepEqual(school.read(), {terms:[], courses:[], stamp:school.read().stamp});
   await work.restore(backup, 'new', mkdir('class-restored'));
-  assert.deepEqual(work.service().school.read(), {terms:[saved], courses:[edited]});
+  assert.deepEqual(work.service().school.read(), snapshot);
   const db = new DatabaseSync(backup);
   db.exec("UPDATE courses SET end='25:30'");
   db.close();
   await assert.rejects(work.restore(backup, 'replace'));
+});
+
+test('作息和同课时段原子保存，时段可拆组、整课改名，拒绝过期预览和缺节，备份可恢复', async t => {
+  const {root,mkdir,cleanups} = fixture(t);
+  const work = new Workspaces(join(root,'prefs.json'), () => {});
+  cleanups.push(()=>work.close());
+  work.choose(mkdir('multi'));
+  const service = work.service(), school = service.school;
+  school.saveTerm({...autumn,id:null});
+  assert.equal(typeof school.saveSchedule,'function');
+  const bells = (from, periods) => school.saveSchedule({termId:1,from,periods,stamp:school.read().stamp});
+  const save = (rows,scope='single',stamp=school.read().stamp) => school.saveCourses({stamp,rows,scope});
+  const row = {...maths,id:null};
+  assert.throws(()=>save([row]),/节/);
+  assert.throws(()=>bells(1,[...bellTimes,...bellTimes]),/时间|顺序/);
+  bells(1,bellTimes);
+  const stale = school.read().stamp;
+  const wednesday = {...row,weekday:3,room:'B',weekSpec:'1-16',start:'14:10',end:'15:50',periodFrom:null,periodTo:null};
+  service.db.exec("CREATE TEMP TRIGGER fail_second BEFORE INSERT ON courses WHEN NEW.weekday=3 BEGIN SELECT RAISE(ABORT,'write error'); END");
+  assert.throws(()=>save([row,wednesday]),/write error/);
+  assert.equal(school.read().courses.length,0);
+  service.db.exec('DROP TRIGGER fail_second');
+  const [a,b] = save([row,wednesday]).saved;
+  assert.ok(a.groupId && a.groupId===b.groupId);
+  assert.throws(()=>save([row],'import',stale),/重新预览/);
+  assert.throws(()=>save([row],'import'),/重复/);
+  assert.throws(()=>save([{...row,title:'另一门'}],'import'),/重叠/);
+  save([{...b,room:'西楼'}]);
+  assert.equal(school.read().courses[0].room,'东楼 301');
+  save([{...a,title:'微积分'}],'group');
+  assert.deepEqual(school.read().courses.map(c=>c.title),['微积分','微积分']);
+  assert.throws(()=>bells(6,bellTimes.slice(0,1)),/微积分.*节/);
+  assert.equal(school.read().terms[0].schedules.length,1);
+  bells(6,autumn.schedules[1].periods);
+  const table = school.read();
+  const {lessonsOn} = require('../out/electron/shared/timetable');
+  assert.equal(lessonsOn(table,'2026-10-12')[0].start,'08:15');
+  assert.equal(lessonsOn(table,'2026-10-14')[0].start,'14:10');
+  const file = await work.backup(join(root,'bound'));
+  save([{...table.courses[0], teacher:'黄老师'}]);
+  const [x,y] = school.read().courses;
+  assert.notEqual(x.groupId,y.groupId);
+  assert.equal(y.teacher,'陈老师');
+  await work.restore(file,'replace');
+  assert.deepEqual(work.service().school.read(),table);
+  const db = new DatabaseSync(file);
+  db.exec("UPDATE course_rules SET week_spec='1-18'");
+  db.close();
+  await assert.rejects(work.restore(file,'replace'));
+});
+
+test('粘贴 Excel 周表保留空列、引号内换行、一格多课、分段和未定周次', () => {
+  const path = join(__dirname,'../out/electron/shared/timetablePaste.js');
+  assert.ok(fs.existsSync(path),'缺少粘贴解析器');
+  const { parseGrid, tsv } = require(path);
+  const source = '节次\t周一\t周三\t周日\r\n1–2\t高等数学 · 陈老师 · 东楼 301 · 1–8、10–16 周\t"数据库 · 李老师 · 实验楼 207 · 单周 1–16\n操作系统 · 张老师 · 西楼 203 · 双周 1–16"\t\r\n5–6\t物理实验 · 周次待定 · 实验室 B\t高等数学 · 陈老师 · 北楼 405 · 1–16 周\t';
+  const grid = parseGrid(tsv(source),autumn);
+  assert.deepEqual(grid.days,[1,3,7]);
+  assert.equal(grid.cells.length,4);
+  assert.deepEqual(grid.cells.flatMap(cell=>cell.entries.map(e=>[e.title,e.teacher,e.room,e.periodFrom,e.periodTo,e.cycle,e.weekSpec])),[
+    ['高等数学','陈老师','东楼 301',1,2,'all','1–8、10–16'],
+    ['数据库','李老师','实验楼 207',1,2,'odd','1–16'],
+    ['操作系统','张老师','西楼 203',1,2,'even','1–16'],
+    ['物理实验','','实验室 B',5,6,'all',''],
+    ['高等数学','陈老师','北楼 405',5,6,'all','1–16']]);
+  const partial = parseGrid(tsv('高数 · 陈老师 · 东楼 301 · 第1-9周(单)\t\n'),autumn);
+  assert.equal(partial.days[0],0);
+  assert.equal(partial.cells[0].entries[0].periodFrom,0);
+  assert.equal(partial.cells[0].entries[0].cycle,'odd');
+  const merged = parseGrid([[{text:'节次'},{text:'星期一'},{text:'星期二'}],
+    [{text:'1'},{text:'实验\n王老师\n实验楼\n1-8周',rowSpan:2},{text:''}],
+    [{text:'2'},{text:'讨论 · 李老师 · 东楼 · 第2周'}],
+    [{text:'3'},{text:'待确认',colSpan:2}]],autumn);
+  assert.equal(merged.cells[0].entries[0].periodTo,2);
+  assert.equal(merged.cells[0].entries[0].teacher,'王老师');
+  assert.equal(merged.cells[1].entries[0].weekday,2);
+  assert.equal(merged.cells[2].entries[0].weekday,0);
+  assert.throws(()=>parseGrid([[{text:'x',rowSpan:9999999}]],autumn),/过大/);
+});
+
+test('同一格单双周分别指定范围或节次不连续时不补齐，整行表头不丢掉原始内容', () => {
+  const {parseGrid,tsv} = require('../out/electron/shared/timetablePaste');
+  const rows = parseGrid(tsv('节次\t周三\n1-2\t讨论 · 陈老师 · 东楼 · 1–7周(单)、8–16周(双)\n3-4\t高数 · 张老师 · 301 · 1–8周 · 10–16周'),autumn);
+  assert.equal(rows.cells[0].entries[0].weekSpec,'');
+  assert.equal(rows.cells[1].entries[0].weekSpec,'');
+  const partial = parseGrid(tsv('1\t高数 · 赵老师 · 101 · 1–4 周\n3\t周二'),autumn);
+  assert.ok(partial.cells.some(c=>c.text.startsWith('高数')));
+  const discontinuous = parseGrid([[{text:'节次'},{text:'周一'}],[{text:'1'},{text:'测试',rowSpan:2}],[{text:'3'}]],autumn);
+  assert.equal(discontinuous.cells[0].entries[0].periodFrom,0);
 });
 
 test('笔记目录、中文正文搜索、保留 Markdown 空白、版本冲突和备份恢复', async t => {
@@ -184,13 +316,13 @@ test('旧工作区升级前生成可读的 v1 副本，升级后保留待办且�
   const file = join(root, DATABASE_NAME);
   const old = new WorkspaceService(openDatabase(file, true));
   old.writeTask(null, baseTask);
-  old.db.exec('DROP TABLE IF EXISTS courses; DROP TABLE IF EXISTS terms; DROP TABLE IF EXISTS notes; DROP TABLE IF EXISTS folders; PRAGMA user_version=1');
+  old.db.exec('DROP TABLE IF EXISTS course_rules; DROP TABLE IF EXISTS schedules; DROP TABLE IF EXISTS courses; DROP TABLE IF EXISTS terms; DROP TABLE IF EXISTS notes; DROP TABLE IF EXISTS folders; PRAGMA user_version=1');
   old.close();
   const next = new WorkspaceService(openDatabase(file, false));
   try {
     assert.equal(next.task(1).title, baseTask.title);
-    assert.equal(next.db.prepare('PRAGMA user_version').get().user_version, 2);
-    for (const table of ['courses','terms','folders','notes']) {
+    assert.equal(next.db.prepare('PRAGMA user_version').get().user_version, 3);
+    for (const table of ['courses','terms','folders','notes','schedules','course_rules']) {
       assert.equal(next.db.prepare('SELECT count(*) AS n FROM '+table).get().n, 0);
     }
   } finally { next.close(); }
@@ -203,6 +335,34 @@ test('旧工作区升级前生成可读的 v1 副本，升级后保留待办且�
     assert.equal(prior.prepare('PRAGMA user_version').get().user_version, 1);
     assert.equal(prior.prepare('SELECT title FROM tasks').get().title, baseTask.title);
   } finally { prior.close(); }
+});
+
+test('v2 旧库和保护副本按原结构读取，升级后同名不同组且手动时间、笔记修订号不变', t => {
+  const {root} = fixture(t);
+  const file = join(root,DATABASE_NAME);
+  const old = openDatabase(file,true);
+  old.exec(`
+    DROP TABLE IF EXISTS course_rules;
+    DROP TABLE IF EXISTS schedules;
+    PRAGMA user_version=2;
+    INSERT INTO terms VALUES(1,'秋季','2026-09-07',16);
+    INSERT INTO courses VALUES(9,1,'高数','陈老师','A',1,'08:00','09:40',1,16,'odd'),
+      (15,1,'高数','陈老师','B',3,'14:10','15:50',2,14,'even');
+    INSERT INTO notes VALUES(7,NULL,'历史','  正文  ',123456,4);
+  `);
+  old.close();
+  const service = new WorkspaceService(openDatabase(file,false));
+  try {
+    const [a,b] = service.school.read().courses;
+    assert.notEqual(a.groupId,b.groupId);
+    assert.deepEqual([a.id,a.start,a.end,a.periodFrom,a.cycle,a.room],[9,'08:00','09:40',null,'odd','A']);
+    assert.deepEqual([b.id,b.start,b.end,b.periodFrom,b.cycle,b.room],[15,'14:10','15:50',null,'even','B']);
+    assert.equal(service.notes.get(7).revision,4);
+    assert.equal(service.notes.get(7).body,'  正文  ');
+    const dir = join(root,'protection');
+    const prior = require('../out/electron/main/database').validateBackup(join(dir,fs.readdirSync(dir)[0]));
+    try { assert.equal(prior.prepare('PRAGMA user_version').get().user_version,2); } finally { prior.close(); }
+  } finally { service.close(); }
 });
 
 test('全天日程包含结束日，有时刻的日程在午夜边界只投影一天', (t) => {
