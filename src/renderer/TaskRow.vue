@@ -6,7 +6,7 @@ import { dayLabel, statusLabels } from './presentation';
 import { computed } from 'vue';
 
 const props = defineProps<{ task: Task; today: string; disabled: boolean }>();
-const emit = defineEmits<{ edit: [task: Task]; toggle: [task: Task] }>();
+const emit = defineEmits<{ edit: [task: Task]; toggle: [task: Task]; plan: [task: Task] }>();
 const flags = computed(() => taskFlags(props.task, props.today));
 </script>
 
@@ -21,12 +21,14 @@ const flags = computed(() => taskFlags(props.task, props.today));
     <button class="task-content" type="button" @click="emit('edit', task)">
       <span class="task-title">{{ task.title }}</span>
       <span class="task-meta">
-        <span v-if="task.planDate"><CalendarDays :size="13" />计划 {{ dayLabel(task.planDate) }}</span>
         <span v-if="task.dueDate"><Clock3 :size="13" />截止 {{ dayLabel(task.dueDate) }}</span>
         <span v-if="!task.planDate && (task.status === 'todo' || task.status === 'doing')">未安排</span>
         <span v-if="task.status === 'doing'">{{ statusLabels[task.status] }}</span>
         <span v-if="task.priority === 'high'" class="warning-text"><Flag :size="13" />高优先级</span>
       </span>
+    </button>
+    <button class="button small quiet plan-date" :aria-label="'改期 '+task.title" :disabled="disabled" @click="emit('plan',task)">
+      <CalendarDays :size="13" />{{ task.planDate ? '计划 '+dayLabel(task.planDate) : '安排日期' }}
     </button>
     <div class="row-tags">
       <span v-if="flags.overdue" class="tag danger">已逾期</span>

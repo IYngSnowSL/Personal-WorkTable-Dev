@@ -3,6 +3,11 @@ import type { EntityRef, WorkspaceBridge } from '../shared/model';
 
 const bridge: WorkspaceBridge = {
   request: (key, input, session) => ipcRenderer.invoke('workspace.request', key, input, session),
+  onCapture(callback) {
+    const listener = () => callback();
+    ipcRenderer.on('workspace.capture',listener);
+    return () => ipcRenderer.removeListener('workspace.capture',listener);
+  },
   onFlush(callback) {
     const listener = () => callback();
     ipcRenderer.on('workspace.flush', listener);

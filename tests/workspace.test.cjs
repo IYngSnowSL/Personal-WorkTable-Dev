@@ -311,17 +311,19 @@ test('计划、截止、错过、逾期与未安排各自独立，重启后仍�
   service.close();
 });
 
+const dropProjects = 'DROP TABLE repeat_rules; DROP TABLE project_tasks; DROP TABLE project_notes; DROP TABLE project_events; DROP TABLE projects;';
 test('旧工作区升级前生成可读的 v1 副本，升级后保留待办且不反复迁移', (t) => {
   const { root } = fixture(t);
   const file = join(root, DATABASE_NAME);
   const old = new WorkspaceService(openDatabase(file, true));
   old.writeTask(null, baseTask);
-  old.db.exec('DROP TABLE IF EXISTS course_rules; DROP TABLE IF EXISTS schedules; DROP TABLE IF EXISTS courses; DROP TABLE IF EXISTS terms; DROP TABLE IF EXISTS notes; DROP TABLE IF EXISTS folders; PRAGMA user_version=1');
+  old.db.exec(dropProjects);
+  old.db.exec('DROP TABLE journal; DROP TABLE IF EXISTS course_rules; DROP TABLE IF EXISTS schedules; DROP TABLE IF EXISTS courses; DROP TABLE IF EXISTS terms; DROP TABLE IF EXISTS notes; DROP TABLE IF EXISTS folders; PRAGMA user_version=1');
   old.close();
   const next = new WorkspaceService(openDatabase(file, false));
   try {
     assert.equal(next.task(1).title, baseTask.title);
-    assert.equal(next.db.prepare('PRAGMA user_version').get().user_version, 3);
+    assert.equal(next.db.prepare('PRAGMA user_version').get().user_version, 6);
     for (const table of ['courses','terms','folders','notes','schedules','course_rules']) {
       assert.equal(next.db.prepare('SELECT count(*) AS n FROM '+table).get().n, 0);
     }
@@ -341,7 +343,9 @@ test('v2 旧库和保护副本按原结构读取，升级后同名不同组且�
   const {root} = fixture(t);
   const file = join(root,DATABASE_NAME);
   const old = openDatabase(file,true);
+  old.exec(dropProjects);
   old.exec(`
+    DROP TABLE journal;
     DROP TABLE IF EXISTS course_rules;
     DROP TABLE IF EXISTS schedules;
     PRAGMA user_version=2;
@@ -660,4 +664,270 @@ test('助手混合批次遇到未授权的修改时，连同先前新增的日�
   assert.equal(result[1].value.title, '批量修改');
   assert.throws(() => agent.batch({ create: true }, [ { entity: 'delete', id: null } ]), /只接受/);
   assert.throws(() => agent.batch({ create: true }, Array(501).fill(changes[0])), /500/);
+});
+
+test('每日心得按本地日期保存 Markdown，校验版本，跨年回顾只返回范围内的摘要', t => {
+  const {root,cleanups} = fixture(t);
+  const path = join(root,DATABASE_NAME);
+  let s = new WorkspaceService(openDatabase(path,true));
+  cleanups.push(()=>s.close());
+  const day = '2026-12-31';
+  assert.equal(typeof s.notes.journal, 'function');
+  const blank = s.notes.journal(day);
+  assert.deepEqual(blank,{day,body:'',revision:0});
+  const draft = {...blank,body:'## 笔记\n\n今天的回顾  '};
+  const saved = s.notes.saveJournal(draft);
+  assert.equal(saved.revision,1);
+  assert.throws(()=>s.notes.saveJournal(draft), /更新/);
+  assert.throws(()=>s.notes.saveJournal({...saved,day:'2026-02-29'}), /日期/);
+  s.notes.saveJournal({...saved,body:'新的内容'});
+  s.notes.saveJournal({day:'2027-01-01',body:'开始',revision:0});
+  s.close();
+  s = new WorkspaceService(openDatabase(path,false));
+  assert.equal(s.notes.journal(day).body,'新的内容');
+  assert.deepEqual(s.notes.review({from:day,to:'2027-01-01'}),[
+    {day:'2027-01-01',excerpt:'开始'},{day,excerpt:'新的内容'}]);
+  assert.deepEqual(s.notes.review({from:day,to:day}),[{day,excerpt:'新的内容'}]);
+});
+
+function dailyService(t, clock=()=>now) {
+  const { root, cleanups } = fixture(t);
+  const service = new WorkspaceService(openDatabase(join(root,DATABASE_NAME),true),clock);
+  cleanups.push(()=>service.close());
+  return service;
+}
+
+test('就地改期只改计划日，保留截止日、提醒和独立日程', t=>{
+  const s = dailyService(t);
+  const task = s.writeTask(null,baseTask);
+  s.writeReminder({kind:'task',id:task.id},now+100);
+  s.writeEvent(null,{title:'实验',details:'',taskId:task.id,allDay:true,startDate:baseTask.planDate,endDate:baseTask.planDate});
+  const snapshot = s.snapshot();
+  assert.equal(typeof s.planTask,'function');
+  assert.deepEqual(s.planTask({id:task.id,day:'2027-01-01'}),{...task,planDate:'2027-01-01'});
+  assert.throws(()=>s.planTask({id:task.id,day:'2027-02-29'}),/日期/);
+  s.planTask({id:task.id,day:null});
+  assert.deepEqual(s.snapshot(),{...snapshot,tasks:[{...task,planDate:null}]});
+});
+
+test('撤销完成只恢复当次取消且未来的提醒，拒绝重复、过期、跨会话和被修改的撤销', t=>{
+  let tick = now;
+  const s = dailyService(t,()=>tick);
+  const task = s.writeTask(null,{...baseTask,status:'doing'});
+  const ref = {kind:'task',id:task.id};
+  const reminders = [1,2,3,4,5,6].map(n=>s.writeReminder(ref,now+n));
+  s.cancelReminder(reminders[4].id);
+  s.db.exec("UPDATE reminders SET status=CASE id WHEN 1 THEN 'sent' WHEN 2 THEN 'sending' WHEN 3 THEN 'uncertain' END WHERE id<=3");
+  const event = s.writeEvent(null,{allDay:true,startDate:baseTask.planDate,endDate:baseTask.planDate,title:'讨论',details:'',taskId:task.id});
+  s.writeReminder({kind:'event',id:event.id},now+9);
+  const states=()=>s.snapshot().reminders.sort((a,b)=>a.id-b.id).map(r=>r.status);
+  assert.equal(typeof s.completeTask,'function');
+  const key=s.completeTask(task.id);
+  assert.throws(()=>s.completeTask(task.id));
+  assert.deepEqual(states(),['sent','sending','uncertain','cancelled','cancelled','cancelled','pending']);
+  tick+=4;
+  assert.throws(()=>dailyService(t).undoTask(key));
+  assert.equal(s.undoTask(key).status,'doing');
+  assert.deepEqual(states(),['sent','sending','uncertain','cancelled','cancelled','pending','pending']);
+  assert.throws(()=>s.undoTask(key));
+  const changed=s.completeTask(task.id);
+  s.planTask({id:task.id, day:null});
+  assert.throws(()=>s.undoTask(changed));
+  const other = s.writeTask(null,baseTask);
+  const key2=s.completeTask(other.id);
+  assert.equal(s.undoTask(key2).status,'todo');
+  const late=s.completeTask(other.id);
+  tick+=3600000;
+  assert.throws(()=>s.undoTask(late));
+  const gone=s.completeTask(s.writeTask(null,baseTask).id);
+  s.deleteTask(3);
+  assert.throws(()=>s.undoTask(gone));
+});
+
+test('项目归属唯一，进度随任务变化，解除和删除项目均保留资料', t=>{
+  const s = dailyService(t);
+  const task = s.writeTask(null,baseTask);
+  const done = s.writeTask(null,{...baseTask,status:'done'});
+  const cancelled = s.writeTask(null,{...baseTask,status:'cancelled'});
+  const event=s.writeEvent(null,{title:'项目例会',details:'',allDay:true,startDate:'2027-01-01',endDate:'2027-01-01',taskId:null});
+  const note=s.notes.save({id:null,folderId:null,title:'计划',body:'内容'});
+  assert.ok(s.projects);
+  const id = s.projects.save({id:null,title:'课程项目',details:'提交作品'});
+  const link=(kind,target,attach=true,project=id)=>s.projects.link({project,kind,id:target.id,attach});
+  link('task',task); link('task',done); link('task',cancelled);
+  link('event',event); link('note',note); link('note',note);
+  const current=()=>s.projects.list().find(p=>p.id===id);
+  assert.deepEqual(current().progress,{done:1,total:2});
+  assert.deepEqual(current().notes,[1]);
+  assert.deepEqual(current().events,[1]);
+  s.setTaskStatus(task.id,'done');
+  assert.deepEqual(current().progress,{done:2,total:2});
+  const other=s.projects.save({id:null,title:'其他',details:''});
+  assert.throws(()=>link('task',task,true,other),/归属/);
+  link('task',task,false);
+  link('task',task,true,other);
+  assert.throws(()=>link('invalid',event));
+  s.projects.remove(id);
+  assert.ok(!current());
+  assert.equal(s.task(done.id).title,baseTask.title);
+  assert.equal(s.notes.get(note.id).body,'内容');
+  assert.equal(s.event(event.id).title,event.title);
+  s.deleteTask(task.id);
+  assert.deepEqual(s.projects.list()[0].tasks,[]);
+});
+
+test('工作区分组检索中文正文、四类同号、重复标题、第 51 条及有效教学周', t=>{
+  const s=dailyService(t);
+  s.writeTask(null,{...baseTask,title:'网络'});
+  for(let i=0;i<50;i++) s.writeTask(null,{...baseTask,title:'网络工具'});
+  const term=s.school.saveTerm({id:null,name:'秋季',start:'2026-09-07',weeks:16});
+  s.school.saveCourse({...maths,id:null,termId:term.id,cycle:'even',weekSpec:'3-6',title:'网络',periodFrom:null,periodTo:null});
+  s.notes.save({id:null,folderId:null,title:'练习',body:'复习网络协议'+'文'.repeat(5000)});
+  s.writeEvent(null,{title:'网络',allDay:true,taskId:null,details:'',startDate:'2026-12-30',endDate:'2027-01-02'});
+  assert.equal(typeof s.search,'function');
+  const hits = s.search({query:'网络',limit:8});
+  assert.equal(hits.filter(h=>h.kind==='task').length,8);
+  const all = s.search({query:'网络',limit:56});
+  assert.equal(all.filter(h=>h.id===1).length,4);
+  assert.equal(all.find(h=>h.kind==='course').day,'2026-09-28');
+  assert.equal(all.find(h=>h.kind==='event').day,'2026-12-30');
+  const [note]=s.search({query:'网络协议',limit:8});
+  assert.equal(note.kind,'note');
+  assert.ok(note.detail.includes('网络协议') && note.detail.length<120);
+  assert.ok(!('body' in note));
+  assert.deepEqual(s.search({query:'%',limit:8}),[]);
+  assert.throws(()=>s.search({query:'网络',limit:0}));
+});
+
+test('统计按截止日计算完成率，按实际完成日计入趋势，取消与零分母单独处理', ()=>{
+  const {statistics}=require('../out/electron/shared/dates');
+  assert.equal(typeof statistics,'function');
+  const from='2026-12-31',to='2027-01-01';
+  const finished = (dueDate,day)=>({...baseTask,status:'done',dueDate,completedAt:+dayDate(day)});
+  const chart=statistics([
+    finished(from,to),finished(to,from),finished(null,to),finished('2027-01-02',to),
+    finished(from,'2027-01-04'),{...baseTask,dueDate:to,status:'cancelled',completedAt:null},
+    {...baseTask,dueDate:to,status:'doing',completedAt:null},
+  ],from,to);
+  assert.deepEqual(chart.totals,{due:4,done:3,onTime:1,completed:4,cancelled:1,rate:75});
+  assert.deepEqual(chart.days.map(d=>[d.day,d.due,d.completed]),[[from,2,1],[to,2,3]]);
+  assert.equal(statistics([],from,from).totals.rate,null);
+  assert.equal(statistics([],'2024-02-28','2024-03-01').days.length,3);
+  assert.throws(()=>statistics([],to,from));
+  assert.throws(()=>statistics([],'2025-02-29',to));
+  assert.throws(()=>statistics([],'2025-01-01',to));
+});
+
+test('重复任务从起始日推算月末，回拨、删除单次和恢复备份都不重复生成',async t=>{
+  const {root,mkdir,cleanups}=fixture(t);
+  const work=new Workspaces(join(root,'prefs.json'),()=>{});
+  cleanups.push(()=>work.close());
+  work.choose(mkdir('initial'));
+  let s=work.service();
+  assert.ok(s.recurring);
+  const rule={title:'月度总结',details:'每月底',frequency:'monthly',start:'2027-01-31',end:'2027-03-31',due:true};
+  s.recurring.add(rule,'2027-01-30');
+  assert.equal(s.recurring.generate('2027-03-30'),2);
+  assert.deepEqual(s.snapshot().tasks.map(x=>x.planDate),['2027-02-28','2027-01-31']);
+  s.deleteTask(1);
+  assert.equal(s.recurring.generate('2027-03-30'),0);
+  const backup=await work.backup(join(root,'daily'));
+  await work.restore(backup,'new',mkdir('restore'));
+  s=work.service();
+  assert.equal(s.recurring.generate('2027-04-30'),1);
+  assert.equal(s.recurring.generate('2027-02-01'),0);
+  assert.equal(s.recurring.list()[0].next,null);
+  assert.deepEqual(s.snapshot().tasks.map(x=>x.dueDate),['2027-03-31','2027-02-28']);
+  const start='2028-02-28';
+  for (const frequency of ['daily','weekly']) {
+    s.recurring.add({...rule,frequency,start,end:null,due:false},start);
+  }
+  assert.equal(s.recurring.generate('2028-03-06'),8);
+  assert.equal(s.recurring.generate('2028-03-06'),0);
+  assert.equal(s.snapshot().tasks[0].dueDate,null);
+  for (const item of s.recurring.list()) s.recurring.stop(item.id);
+  assert.equal(s.recurring.generate('2029-01-01'),0);
+  assert.equal(s.snapshot().tasks.length,12);
+  assert.throws(()=>s.recurring.add({...rule,end:'2027-01-01'},start));
+});
+
+test('每日自动备份按工作区启用，同一天不覆盖，重新启动保留开关且能恢复',async t=>{
+  const {root,mkdir,cleanups}=fixture(t);
+  const prefs=join(root,'prefs.json');
+  let w=new Workspaces(prefs,()=>{});
+  cleanups.push(()=>w.close());
+  const dir=mkdir('live');
+  w.choose(dir);
+  const day='2026-12-17';
+  assert.equal(typeof w.automaticBackup,'function');
+  assert.equal(w.automaticBackup(day),null);
+  w.service().writeTask(null,baseTask);
+  w.service().notes.saveJournal({day,body:'记录',revision:0});
+  w.setAutoBackup(true);
+  const file=w.automaticBackup(day);
+  assert.ok(fs.existsSync(file));
+  w.service().writeTask(null,baseTask);
+  assert.equal(w.automaticBackup(day),file);
+  w.close();
+  w=new Workspaces(prefs,()=>{});
+  w.start();
+  assert.equal(w.settings().autoBackup,true);
+  assert.equal(w.automaticBackup(day),file);
+  assert.notEqual(w.automaticBackup('2026-12-18'),file);
+  await w.restore(file,'new',mkdir('restored'));
+  assert.equal(w.service().snapshot().tasks.length,1);
+  assert.equal(w.service().notes.journal(day).body,'记录');
+  assert.equal(w.automaticBackup('2026-12-19'),null);
+  w.choose(dir);
+  assert.equal(w.settings().autoBackup,true);
+  w.setAutoBackup(false);
+  assert.equal(w.automaticBackup('2026-12-19'),null);
+  assert.ok(fs.existsSync(file));
+});
+
+test('模式 3 至 5 可逐步升级到模式 6，保留心得与项目，拒绝坏的重复规则', t=>{
+  const {root,mkdir}=fixture(t);
+  const {validateBackup}=require('../out/electron/main/database');
+  for (const version of [3,4,5]) {
+    const folder=mkdir('v'+version);
+    const file=join(folder,DATABASE_NAME);
+    const old=new WorkspaceService(openDatabase(file,true));
+    try {
+      old.writeTask(null,baseTask);
+      if(version>=4) old.notes.saveJournal({day:'2026-12-10',body:'旧心得',revision:0});
+      if(version===5){
+        const id=old.projects.save({id:null,title:'作业',details:''});
+        old.projects.link({kind:'task',id:1,project:id,attach:true});
+        old.db.exec('DROP TABLE repeat_rules');
+      } else old.db.exec(dropProjects);
+      if(version<4) old.db.exec('DROP TABLE journal');
+      old.db.exec('PRAGMA user_version='+version);
+    } finally {old.close();}
+    const current=new WorkspaceService(openDatabase(file,false));
+    try {
+      assert.equal(current.db.prepare('PRAGMA user_version').get().user_version,6);
+      assert.equal(current.task(1).title,baseTask.title);
+      if(version>=4) assert.equal(current.notes.journal('2026-12-10').body,'旧心得');
+      if(version===5) assert.deepEqual(current.projects.list()[0].tasks,[1]);
+      const protectedDir=join(folder,'protection');
+      const backup=validateBackup(join(protectedDir,fs.readdirSync(protectedDir)[0]));
+      try {assert.equal(backup.prepare('PRAGMA user_version').get().user_version,version);}
+      finally {backup.close();}
+      current.db.exec("INSERT INTO repeat_rules VALUES(1,'坏规则','','2026-02-30',NULL,'weekly',0,'2027-01-01')");
+    } finally {current.close();}
+    assert.throws(()=>validateBackup(file),/日期/);
+  }
+});
+
+test('重复生成中断时回滚整批和进度，恢复后只补一次', t=>{
+  const s=dailyService(t);
+  const start='2027-01-01';
+  s.recurring.add({title:'每日复习',frequency:'daily',start,end:null,due:false,details:''},'2026-12-31');
+  s.db.exec("CREATE TEMP TRIGGER fail_second BEFORE INSERT ON tasks WHEN NEW.plan_date='2027-01-02' BEGIN SELECT RAISE(ABORT,'stopped'); END");
+  assert.throws(()=>s.recurring.generate('2027-01-03'),/stopped/);
+  assert.equal(s.snapshot().tasks.length,0);
+  assert.equal(s.recurring.list()[0].next,start);
+  s.db.exec('DROP TRIGGER fail_second');
+  assert.equal(s.recurring.generate('2027-01-03'),3);
+  assert.equal(s.recurring.generate('2027-01-03'),0);
 });

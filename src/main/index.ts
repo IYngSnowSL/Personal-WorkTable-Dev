@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, Tray } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, Tray } from 'electron';
 import { appendFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -156,6 +156,40 @@ const scan = (call: () => void): void => {
   try { call(); } catch (error) { report(error); }
 };
 
+let automationIssue:string|null = null;
+function dailyWork() {
+  const service = workspaces.available();
+  if (!service) return;
+  const prior = automationIssue;
+  const previous = workspaces.settings().lastBackup;
+  let count = 0;
+  try {
+    count = service.recurring.generate();
+    workspaces.automaticBackup();
+    automationIssue = null;
+  } catch (cause) {
+    report(cause);
+    automationIssue = '重复任务或自动备份未完成，请检查工作区文件和可用空间。应用会自动重试。';
+  }
+  if (count || previous!==workspaces.settings().lastBackup || prior!==automationIssue) changed();
+}
+
+const accelerator = 'CommandOrControl+Shift+Space';
+let hotkeyIssue:string|null = null;
+function registerCapture() {
+  if (globalShortcut.isRegistered(accelerator)) return true;
+  return globalShortcut.register(accelerator,()=>{
+    if (!workspaces.available() || dialogOpen) return;
+    const panel = openWindow(true);
+    if (!panel.webContents.isLoadingMainFrame()) panel.webContents.send('workspace.capture');
+  });
+}
+const keyConflict = '快捷键已被占用，请释放 Ctrl+Shift+Space 后重试。';
+function enableCapture() {
+  const settings = workspaces.settings();
+  if (settings.directory && settings.hotkey) hotkeyIssue = registerCapture()?null:keyConflict;
+}
+
 function applyLogin(): void {
   const { directory, login } = workspaces.settings();
   if (process.platform !== 'win32' || profile || !app.isPackaged || !directory) return;
@@ -185,6 +219,9 @@ function registerIpc(): void {
   const handlers: HandlerMap = {
     settings: () => {
       const settings = workspaces.settings();
+      if (hotkeyIssue && !settings.issue) settings.issue = hotkeyIssue;
+      settings.hotkey = globalShortcut.isRegistered(accelerator);
+      if (automationIssue && !settings.issue) settings.issue = automationIssue;
       if (loginIssue && !settings.issue) settings.issue = loginIssue;
       if (!tray && !settings.issue) settings.issue = '系统托盘不可用，关闭窗口会退出应用，提醒将暂停。';
       return settings;
@@ -196,8 +233,12 @@ function registerIpc(): void {
       if (result.canceled) return workspaces.settings();
       const prior = workspaces.available();
       const settings = workspaces.choose(result.filePaths[0]);
-      if (workspaces.available() !== prior) scheduler.startWorkspace(Date.now());
+      if (workspaces.available() !== prior) {
+        scheduler.startWorkspace(Date.now());
+        dailyWork();
+      }
       if (!prior) applyLogin();
+      enableCapture();
       changed();
       return settings;
     }),
@@ -206,7 +247,33 @@ function registerIpc(): void {
       applyLogin();
       return settings;
     },
+    hotkey: input => {
+      const on = check.flag(input);
+      if (on && !registerCapture()) throw new check.InputError(keyConflict);
+      try { workspaces.setHotkey(on); }
+      catch (cause) {
+        if (on) globalShortcut.unregister(accelerator);
+        throw cause;
+      }
+      if (!on) globalShortcut.unregister(accelerator);
+      hotkeyIssue = null;
+    },
+    autoBackup: input => {
+      workspaces.setAutoBackup(check.flag(input));
+      dailyWork();
+    },
     snapshot: () => workspaces.service().snapshot(),
+    journal: input => workspaces.service().notes.journal(input),
+    projects: () => workspaces.service().projects.list(),
+    repeatRules: () => workspaces.service().recurring.list(),
+    addRepeat: input => workspaces.service().recurring.add(input),
+    stopRepeat: input => workspaces.service().recurring.stop(input),
+    search: input => workspaces.service().search(input),
+    saveProject: input => workspaces.service().projects.save(input),
+    removeProject: input => workspaces.service().projects.remove(input),
+    projectLink: input => workspaces.service().projects.link(input),
+    saveJournal: input => workspaces.service().notes.saveJournal(input),
+    review: input => workspaces.service().notes.review(input),
     notes: input => workspaces.service().notes.list(input),
     note: input => workspaces.service().notes.get(input),
     saveNote: input => workspaces.service().notes.save(input),
@@ -249,6 +316,9 @@ function registerIpc(): void {
         return task;
       });
     },
+    planTask: input => workspaces.service().planTask(input),
+    completeTask: input => workspaces.service().completeTask(input),
+    undoTask: input => workspaces.service().undoTask(input),
     statusTask: (input) => {
       const row = check.record(input);
       return workspaces.service().setTaskStatus(row.id, row.status);
@@ -306,16 +376,20 @@ function registerIpc(): void {
       const registering = !workspaces.available();
       const result = await workspaces.restore(backup.filePaths[0], mode, directory);
       scheduler.startWorkspace(Date.now());
+      dailyWork();
       if (registering) applyLogin();
+      enableCapture();
       changed();
       return result;
     }),
   };
   const sessionRequests = new Set<keyof Requests>([
-    'exportNote', 'noteState',
+    'repeatRules','addRepeat','stopRepeat','autoBackup','hotkey',
+    'projects','saveProject','removeProject','projectLink','search',
+    'exportNote', 'noteState', 'journal', 'saveJournal', 'review', 'completeTask', 'undoTask',
     'notes', 'note', 'saveNote', 'deleteNote', 'saveFolder', 'deleteFolder',
     'saveTerm', 'saveCourse', 'saveCourses', 'saveSchedule', 'pasteTable', 'deleteTerm', 'deleteCourse',
-    'saveTask', 'statusTask', 'deleteTask', 'saveEvent', 'deleteEvent', 'saveReminder', 'cancelReminder', 'readReminder',
+    'saveTask', 'statusTask', 'planTask', 'deleteTask', 'saveEvent', 'deleteEvent', 'saveReminder', 'cancelReminder', 'readReminder',
   ]);
   ipcMain.handle('workspace.request', async (event, key: unknown, input: unknown, session: unknown): Promise<Result<unknown>> => {
     const frame = event.senderFrame;
@@ -327,7 +401,9 @@ function registerIpc(): void {
     }
     try {
       const operation = key as keyof Requests;
-      if (sessionRequests.has(operation)) workspaces.forSession(session);
+      if (sessionRequests.has(operation) || (session!=null && (operation==='snapshot' || operation==='timetable'))) {
+        workspaces.forSession(session);
+      }
       const value = await handlers[operation](input);
       return { ok: true, value };
     } catch (error) {
@@ -357,9 +433,10 @@ if (!app.requestSingleInstanceLock()) {
     }
     quitting = true;
   });
-  app.on('will-quit', () => workspaces.close());
+  app.on('will-quit', () => { globalShortcut.unregister(accelerator); workspaces.close(); });
   void app.whenReady().then(() => {
     workspaces.start();
+    enableCapture();
     registerIpc();
     const icon = nativeImage.createFromPath(asset('workspace.png'));
     try {
@@ -374,7 +451,9 @@ if (!app.requestSingleInstanceLock()) {
     } catch (error) { report(error); }
     if (!app.commandLine.hasSwitch('startup') || !workspaces.settings().directory || !tray) openWindow(true);
     scan(() => scheduler.startWorkspace(Date.now()));
-    powerMonitor.on('resume', () => scan(() => scheduler.resume(Date.now())));
+    dailyWork();
+    setInterval(dailyWork,60_000).unref();
+    powerMonitor.on('resume', () => { scan(() => scheduler.resume(Date.now())); dailyWork(); });
     const timer = setInterval(() => scan(() => scheduler.scan(Date.now())), 1_000);
     timer.unref();
   }).catch((error: unknown) => {

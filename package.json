@@ -2,8 +2,9 @@
   "name": "personal-workspace",
   "productName": "Personal Workspace",
   "description": "离线的 Windows 个人工作台",
-  "version": "0.2.1",
+  "version": "0.6.0",
   "author": "Personal Workspace",
+  "license": "MIT",
   "private": true,
   "main": "out/electron/main/index.js",
   "engines": {
@@ -17,7 +18,8 @@
     "start": "npm run build && node scripts/electron-dev.cjs .",
     "test": "npm run build:main && node --test tests/workspace.test.cjs",
     "test:desktop": "node --require ./scripts/electron-dev.cjs --test --test-concurrency=1 tests/desktop.test.cjs tests/study.test.cjs",
-    "dist": "npm run build && electron-builder --win nsis --x64 --publish never"
+    "dist": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "dist:signed": "npm run dist -- --config.win.signExecutable=true --config.forceCodeSigning=true"
   },
   "devDependencies": {
     "@types/markdown-it": "14.2.0",
@@ -46,10 +48,17 @@
       "assets/**",
       "package.json"
     ],
+    "extraFiles": [
+      { "from": "LICENSE", "to": "LICENSE.Personal-Workspace.txt" },
+      "THIRD_PARTY_NOTICES.txt"
+    ],
     "win": {
       "target": "nsis",
       "icon": "assets/workspace.ico",
-      "signExecutable": false
+      "signExecutable": false,
+      "signtoolOptions": {
+        "signingHashAlgorithms": ["sha256"]
+      }
     },
     "nsis": {
       "artifactName": "Personal-Workspace-Setup-${version}-${arch}.${ext}",

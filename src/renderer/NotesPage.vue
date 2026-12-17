@@ -5,20 +5,25 @@ import type { Note, NoteList, NoteQuery } from '../shared/notes';
 import { bodyLimit } from '../shared/notes';
 import type { Requests } from '../shared/model';
 import { formatTime } from '../shared/dates';
+import { useDraft } from './useDraft';
 import PagedRows from './PagedRows.vue';
 
 const MarkdownPreview = defineAsyncComponent(() => import('./MarkdownPreview.vue'));
-const props = defineProps<{ session: string }>();
+export type ReadingPosition = {
+  folderId: NoteQuery['folderId']; query: string; id?: number; revision?: number;
+  mode: '编辑' | '分屏' | '预览'; page: number; listTop: number;
+  start: number; end: number; top: number; previewTop: number; match?: string;
+};
+const props = defineProps<{ session: string; position: ReadingPosition | null }>();
+const root = ref<HTMLElement>();
+const page = ref(1);
 const session = props.session;
 const list = shallowRef<NoteList>({ folders:[], items:[] });
 const folderId = ref<NoteQuery['folderId']>('all');
 const query = ref('');
 const active = ref<Note | null>(null);
 const folder = computed(() => list.value.folders.find(f => f.id === folderId.value));
-const status = ref('');
-const error = ref('');
 const working = ref(false);
-const dirty = ref(false);
 const titleInput = ref<HTMLInputElement>();
 const modes = ['编辑','分屏','预览'] as const;
 const mode = ref<typeof modes[number]>('编辑');
@@ -26,12 +31,14 @@ const modal = ref<HTMLDialogElement>();
 const action = ref<'新建目录' | '重命名目录' | '删除目录' | '删除笔记' | '放弃修改'>('新建目录');
 const folderName = ref('');
 const editingFolder = computed(() => action.value === '新建目录' || action.value === '重命名目录');
-let saveTimer: ReturnType<typeof setTimeout>;
 let searchTimer: ReturnType<typeof setTimeout>;
 let searchSequence = 0;
-let generation = 0;
-let saving: Promise<boolean> | null = null;
-let detach: (() => void) | undefined;
+const { status,error,dirty,edited,flush,failed,discard } = useDraft(session, async () => {
+  const note = active.value!;
+  const updated = await request('saveNote', { ...note });
+  note.revision = updated.revision;
+  note.updatedAt = updated.updatedAt;
+}, refresh);
 
 async function request<K extends keyof Requests>(key: K, input: Requests[K]['input']): Promise<Requests[K]['output']> {
   const result = await window.workspace.request(key, input, session);
@@ -39,9 +46,6 @@ async function request<K extends keyof Requests>(key: K, input: Requests[K]['inp
   return result.value;
 }
 
-function failed(cause: unknown) {
-  error.value = cause instanceof Error ? cause.message : '笔记操作失败，请重试。';
-}
 
 async function refresh() {
   const sequence = ++searchSequence;
@@ -50,52 +54,10 @@ async function refresh() {
 }
 
 function search() {
+  page.value = 1;
   clearTimeout(searchTimer);
   ++searchSequence;
   searchTimer = setTimeout(() => void refresh().catch(failed), 160);
-}
-
-function edited() {
-  if (!dirty.value) void request('noteState', 'pending').catch(failed);
-  dirty.value = true;
-  generation++;
-  status.value = '等待保存';
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => void flush(), 500);
-}
-
-async function writeChanges() {
-  try {
-    while (dirty.value && active.value) {
-      const note = active.value;
-      const version = generation;
-      status.value = '保存中…';
-      const updated = await request('saveNote', { ...note });
-      note.revision = updated.revision;
-      note.updatedAt = updated.updatedAt;
-      // A response may arrive while the user is typing the next change.
-      if (version !== generation) continue;
-      dirty.value = false;
-      status.value = '已自动保存';
-      error.value = '';
-      await request('noteState', 'saved');
-      await refresh();
-    }
-    return true;
-  } catch (cause) {
-    failed(cause);
-    if (dirty.value) {
-      status.value = '尚未保存';
-      await request('noteState', 'failed').catch(failed);
-    }
-    return false;
-  }
-}
-
-function flush() {
-  clearTimeout(saveTimer);
-  if (!saving) saving = writeChanges().finally(() => { saving = null; });
-  return saving;
 }
 
 async function act(operation: () => Promise<void>) {
@@ -110,6 +72,7 @@ async function act(operation: () => Promise<void>) {
 
 function create() {
   void act(async () => {
+    page.value = 1;
     query.value = '';
     active.value = await request('saveNote', { id:null, revision:null, folderId:folderId.value === 'all' ? null : folderId.value,
       title:'未命名笔记', body:'' });
@@ -123,6 +86,7 @@ function create() {
 
 function selectFolder(value: NoteQuery['folderId']) {
   void act(async () => {
+    page.value = 1;
     folderId.value = value;
     active.value = null;
     query.value = '';
@@ -152,10 +116,7 @@ function confirm(label: typeof action.value) {
 async function resolveDialog() {
   modal.value?.close();
   if (action.value === '放弃修改') {
-    if (!active.value || saving) return;
-    clearTimeout(saveTimer);
-    dirty.value = false;
-    await request('noteState', 'saved').catch(failed);
+    if (!active.value || !await discard()) return;
     active.value = null;
     error.value = '';
     await refresh().catch(failed);
@@ -177,16 +138,85 @@ async function resolveDialog() {
   });
 }
 
+function capture(): ReadingPosition {
+  const input = root.value?.querySelector('textarea');
+  return {
+    id:active.value?.id, revision:active.value?.revision, mode:mode.value,
+    folderId:folderId.value, query:query.value, page:page.value,
+    listTop:root.value?.querySelector('.note-index')?.scrollTop ?? 0,
+    start:input?.selectionStart ?? 0, end:input?.selectionEnd ?? 0, top:input?.scrollTop ?? 0,
+    previewTop:root.value?.querySelector('article')?.scrollTop ?? 0,
+  };
+}
+let pendingPreview: number | undefined;
+function restorePreview() {
+  const article = root.value?.querySelector('article');
+  if (article && pendingPreview !== undefined) {
+    article.scrollTop = pendingPreview;
+    pendingPreview = undefined;
+  }
+}
+function reposition(pos: ReadingPosition, focus = false) {
+  const index = root.value?.querySelector('.note-index');
+  if (index) index.scrollTop = pos.listTop;
+  const input = root.value?.querySelector('textarea');
+  if (input) {
+    if (focus) input.focus({preventScroll:true});
+    input.setSelectionRange(pos.start,pos.end);
+    input.scrollTop = pos.top;
+  }
+  if (pos.mode !== '编辑') {
+    pendingPreview = pos.previewTop;
+    restorePreview();
+  }
+}
+async function resume() {
+  const pos = props.position;
+  if (!pos) return refresh();
+  folderId.value = pos.folderId;
+  query.value = pos.query;
+  await refresh();
+  if (typeof pos.folderId === 'number' && !folder.value) {
+    folderId.value = 'all';
+    await refresh();
+  }
+  page.value = pos.page;
+  if (pos.id) {
+    const note = await request('note',pos.id);
+    active.value = note;
+    mode.value = pos.mode;
+    status.value = '已保存';
+    if (note.revision !== pos.revision) return;
+  }
+  await nextTick();
+  if (pos.match !== undefined && active.value) {
+    const index = list.value.items.findIndex(n=>n.id===pos.id);
+    if (index>=0) page.value = Math.floor(index/25)+1;
+    await nextTick();
+    root.value?.querySelector('.note-item.selected')?.scrollIntoView({block:'nearest'});
+    const term = pos.match.toLowerCase();
+    const titleIndex = active.value.title.toLowerCase().indexOf(term);
+    const input = titleIndex>=0 ? titleInput.value : root.value?.querySelector('textarea');
+    if (input) {
+      const start = Math.max(0,input.value.toLowerCase().indexOf(term));
+      input.focus();
+      input.setSelectionRange(start,start+term.length);
+    }
+    return;
+  }
+  reposition(pos,true);
+}
+let ready: Promise<void> | undefined;
 onMounted(() => {
-  void refresh().catch(failed);
-  detach = window.workspace.onFlush(() => { void flush(); });
+  working.value = true;
+  ready = resume().catch(failed).finally(()=>{ working.value = false; });
 });
-onUnmounted(() => { clearTimeout(saveTimer); clearTimeout(searchTimer); detach?.(); });
-defineExpose({ create, flush, canLeave: () => !working.value && !modal.value?.open });
+onUnmounted(() => { clearTimeout(searchTimer); });
+defineExpose({ create:async()=>{ await ready; create(); }, flush, capture, reposition, canLeave: () => !working.value && !modal.value?.open });
 </script>
 
 <template>
-  <div class="notebook" @keydown.ctrl.s.prevent="flush">
+  <div class="notebook" ref="root">
     <div v-if="error" class="alert notebook-alert" role="alert">
       <span>{{ error }}</span>
       <template v-if="dirty">
@@ -196,7 +226,7 @@ defineExpose({ create, flush, canLeave: () => !working.value && !modal.value?.op
     </div>
     <section class="panel library">
       <div class="library-tools">
-        <button class="button primary" :disabled="working" @click="create"><Plus :size="17" />新建笔记</button>
+        <button class="button primary" title="新建笔记 Ctrl+N" :disabled="working" @click="create"><Plus :size="17" />新建笔记</button>
         <button class="icon-button bordered" aria-label="新建目录" title="新建目录" :disabled="working" @click="confirm('新建目录')"><FolderPlus :size="17" /></button>
       </div>
       <div class="library-tools">
@@ -212,7 +242,7 @@ defineExpose({ create, flush, canLeave: () => !working.value && !modal.value?.op
       </div>
       <label class="library-tools search"><Search :size="15" /><input v-model="query" type="search" aria-label="搜索笔记" placeholder="搜索标题与正文" maxlength="200" @input="search"></label>
       <div class="note-index">
-        <PagedRows :rows="list.items" :key="JSON.stringify([folderId,query])" :size="25" v-slot="{ items }">
+        <PagedRows :rows="list.items" v-model:page="page" :size="25" v-slot="{ items }">
           <button v-for="note in items" :key="note.id" class="note-item" :class="{ selected: active?.id === note.id }"
             @click="open(note.id)" :disabled="working">
             <strong>{{ note.title }}</strong><small>{{ formatTime(note.updatedAt) }}</small>
@@ -240,7 +270,7 @@ defineExpose({ create, flush, canLeave: () => !working.value && !modal.value?.op
       <div class="draft" :class="{ split: mode === '分屏' }">
         <textarea v-if="mode !== '预览'" v-model="active.body" :readonly="working" :maxlength="bodyLimit" aria-label="Markdown 正文"
           placeholder="写下想法，支持 Markdown、代码块和公式…" spellcheck="false" @input="edited"></textarea>
-        <MarkdownPreview v-if="mode !== '编辑'" :source="active.body" />
+        <MarkdownPreview v-if="mode !== '编辑'" :source="active.body" @vue:mounted="restorePreview" />
       </div>
       <footer><span>{{ status }}</span><span>{{ active.body.length }} 字符 · Ctrl+S 保存</span></footer>
     </section>

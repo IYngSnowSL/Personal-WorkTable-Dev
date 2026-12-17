@@ -37,12 +37,36 @@ export type Reminder = {
   readAt: number | null;
 };
 export type Snapshot = { tasks: Task[]; events: CalendarEvent[]; reminders: Reminder[] };
-export type Settings = { directory: string | null; session: string | null; login: boolean; issue: string | null };
+export type Settings = { directory: string | null; session: string | null; login: boolean; issue: string | null;
+  autoBackup:boolean; lastBackup:string|null; hotkey:boolean };
 export type RestoreMode = 'new' | 'replace';
 export type RestoreResult = { directory: string; safetyBackup: string | null };
 export type Result<T> = { ok: true; value: T } | { ok: false; message: string };
 
+export type Journal = { day: string; body: string; revision: number };
+export type Project = { id:number; title:string; details:string; tasks:number[]; notes:number[];
+  events:number[]; progress:{done:number; total:number} };
+export type ProjectLink = { project:number; kind:'task'|'note'|'event'; id:number; attach:boolean };
+export type Destination = { kind:'task'|'note'|'event'|'course'; id:number; day?:string };
+export type SearchHit = Destination & {title:string; detail:string};
+export type RepeatDraft = {title:string; details:string; frequency:'daily'|'weekly'|'monthly';
+  start:string; end:string|null; due:boolean};
+export type RepeatRule = RepeatDraft & {id:number; next:string|null};
+export type ReviewEntry = { day: string; excerpt: string };
 export interface Requests {
+  hotkey: {input:boolean; output:void};
+  autoBackup: {input:boolean; output:void};
+  repeatRules: {input:undefined; output:RepeatRule[]};
+  addRepeat: {input:RepeatDraft; output:number};
+  stopRepeat: {input:number; output:void};
+  search: { input: {query:string; limit:number}; output: SearchHit[] };
+  projects: { input: undefined; output: Project[] };
+  saveProject: { input: {id:number|null; title:string; details:string}; output:number };
+  removeProject: { input: number; output:void };
+  projectLink: { input: ProjectLink; output:void };
+  journal: { input: string; output: Journal };
+  saveJournal: { input: Journal; output: Journal };
+  review: { input: { from: string; to: string }; output: ReviewEntry[] };
   notes: { input: NoteQuery; output: NoteList };
   note: { input: number; output: Note };
   saveNote: { input: NoteDraft; output: Note };
@@ -65,6 +89,9 @@ export interface Requests {
   snapshot: { input: undefined; output: Snapshot };
   saveTask: { input: { id: number | null; task: TaskInput; reminderAt: number | null }; output: Task };
   statusTask: { input: { id: number; status: TaskStatus }; output: Task };
+  planTask: { input: { id: number; day: string | null }; output: Task };
+  completeTask: { input: number; output: string };
+  undoTask: { input: string; output: Task };
   deleteTask: { input: number; output: void };
   saveEvent: { input: { id: number | null; event: EventInput; reminderAt: number | null }; output: CalendarEvent };
   deleteEvent: { input: number; output: void };
@@ -78,6 +105,7 @@ export interface Requests {
 export interface WorkspaceBridge {
   request<K extends keyof Requests>(key: K, input: Requests[K]['input'], session?: string | null): Promise<Result<Requests[K]['output']>>;
   onChanged(callback: () => void): () => void;
+  onCapture(callback: () => void): () => void;
   onFlush(callback: () => void): () => void;
   onOpenEntity(callback: (entity: EntityRef) => void): () => void;
 }

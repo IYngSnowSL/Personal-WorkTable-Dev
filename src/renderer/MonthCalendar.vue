@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { CalendarDays, ChevronLeft, ChevronRight, Circle, GraduationCap, Plus } from 'lucide-vue-next';
 import { lessonsOn, type Course, type Timetable } from '../shared/timetable';
 import type { CalendarEvent, Task } from '../shared/model';
@@ -10,6 +10,8 @@ const props = defineProps<{ today: string; tasks: Task[]; events: CalendarEvent[
 const emit = defineEmits<{ task: [task: Task]; event: [event: CalendarEvent]; create: [day: string]; course: [course: Course, day: string] }>();
 const selected = defineModel<string>('selected', { required: true });
 const month = computed(() => selected.value.slice(0, 7));
+const direction = ref(1);
+watch(month,(value,old)=>{ direction.value = value > old ? 1 : -1; });
 const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
 const monthLabel = computed(() => new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long' })
   .format(dayDate(month.value + '-01')));
@@ -44,7 +46,7 @@ const selectedEntries = computed(() => dates.value.find((date) => date.day === s
           <button class="icon-button" aria-label="下个月" @click="calendarMonth(1)"><ChevronRight :size="18" /></button>
         </div>
       </div>
-      <div class="day-grid">
+      <div class="day-grid" :key="month" :style="{ '--direction':direction }">
         <span v-for="day in weekdays" :key="day" class="weekday">{{ day }}</span>
         <button v-for="date in dates" :key="date.day" class="day-cell" type="button"
           :aria-label="date.day" :aria-pressed="date.day === selected"

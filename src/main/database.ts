@@ -6,6 +6,8 @@ import * as check from './validation';
 import { InputError } from './validation';
 import { School } from './school';
 import { validateNotes } from './notes';
+import { validateProjects } from './projects';
+import { validateRules } from './recurring';
 
 export const DATABASE_NAME = 'workspace.sqlite';
 const APPLICATION_ID = 0x50575331;
@@ -110,6 +112,39 @@ const migrations = [
     INSERT INTO course_rules(course_id, group_id, week_spec)
       SELECT id, 'legacy-' || id, first_week || '-' || last_week FROM courses;
   `,
+  `
+    CREATE TABLE journal (
+      day TEXT PRIMARY KEY, body TEXT NOT NULL,
+      revision INTEGER NOT NULL CHECK (revision > 0)
+    ) STRICT;
+  `,
+  `
+    CREATE TABLE projects (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, details TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE project_tasks (
+      target_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE
+    ) STRICT;
+    CREATE TABLE project_notes (
+      target_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      PRIMARY KEY(target_id,project_id)
+    ) STRICT;
+    CREATE TABLE project_events (
+      target_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      PRIMARY KEY(target_id,project_id)
+    ) STRICT;
+  `,
+  `
+    CREATE TABLE repeat_rules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, details TEXT NOT NULL,
+      start TEXT NOT NULL, end TEXT, frequency TEXT NOT NULL CHECK(frequency IN ('daily','weekly','monthly')),
+      due INTEGER NOT NULL CHECK(due IN (0,1)), next TEXT
+    ) STRICT;
+    CREATE INDEX repeat_next ON repeat_rules(next);
+  `,
 ];
 
 export function transaction<T>(db: DatabaseSync, run: () => T): T {
@@ -190,8 +225,10 @@ function validateExisting(db: DatabaseSync): number {
   }
   if (version >= 2) {
     new School(db, run => transaction(db,run)).read(version);
-    validateNotes(db);
+    validateNotes(db, version);
   }
+  if (version >= 5) validateProjects(db);
+  if (version >= 6) validateRules(db);
   return version;
 }
 

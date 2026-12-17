@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import {
-  ArrowDownToLine, ArrowRight, ArrowUpRight, Bell, BookOpen, CalendarDays, Check, CircleAlert, Clock3, Folder,
-  FolderOpen, GraduationCap, HardDrive, Inbox, LayoutGrid, ListTodo, Moon, Plus, Search, Settings as Gear, Sun, X,
+  ArrowDownToLine, ArrowRight, ArrowUpRight, Bell, BookOpen, CalendarDays, Check, CircleAlert, Clock3, Folder, NotebookPen,
+  FolderOpen, GraduationCap, HardDrive, Inbox, LayoutGrid, ListTodo, Moon, Plus, Search, Settings as Gear, Sun, X, PanelLeftClose, PanelLeftOpen,
 } from 'lucide-vue-next';
 import type { CalendarEvent, EntityRef, Reminder, Requests, Settings, Snapshot, Task, TaskStatus } from '../shared/model';
 import { addDays, dayDate, formatTime, localDay, onDay, resetDateFormats, taskFlags } from '../shared/dates';
@@ -10,11 +10,20 @@ import { dayLabel, eventLabel, reminderLabels, statusLabels } from './presentati
 import type { Editor } from './editor';
 import ContourField from './ContourField.vue';
 import TaskRow from './TaskRow.vue';
+import UndoToast from './UndoToast.vue';
 import PagedRows from './PagedRows.vue';
 import MonthCalendar from './MonthCalendar.vue';
 import WorkspaceEditor from './WorkspaceEditor.vue';
 import TimetablePage from './TimetablePage.vue';
-import NotesPage from './NotesPage.vue';
+import NotesPage, { type ReadingPosition } from './NotesPage.vue';
+import JournalPage from './JournalPage.vue';
+import ProjectsPage from './ProjectsPage.vue';
+import WorkspaceSearch from './WorkspaceSearch.vue';
+import { FolderKanban, ChartColumn } from 'lucide-vue-next';
+import StatisticsPage from './StatisticsPage.vue';
+import RepeatDialog from './RepeatDialog.vue';
+import { Repeat2 } from 'lucide-vue-next';
+import type { Destination } from '../shared/model';
 import { lessonsOn, type Course, type Timetable } from '../shared/timetable';
 
 const nav = [
@@ -25,12 +34,18 @@ const nav = [
   { key: 'reminders', label: '提醒', icon: Bell },
   { key: 'timetable', label: '课表', icon: GraduationCap },
   { key: 'notes', label: '笔记', icon: BookOpen },
+  { key: 'journal', label: '每日心得', icon: NotebookPen },
+  { key: 'projects', label: '项目', icon: FolderKanban },
+  { key: 'statistics', label: '统计', icon: ChartColumn },
 ] as const;
 type Page = (typeof nav)[number]['key'] | 'settings';
 const page = ref<Page>('home');
 const headings: Record<Page, string> = {
   timetable: '课表',
   notes: '笔记',
+  journal: '每日心得',
+  projects: '项目',
+  statistics: '统计',
   home: '今日工作台', inbox: '收集箱', tasks: '待办事项', calendar: '月历', reminders: '提醒中心', settings: '设置',
 };
 const settings = ref<Settings | null>(null);
@@ -40,12 +55,59 @@ const calendarDay = ref(today.value);
 const schedule = shallowRef<Timetable>({ terms: [], courses: [], stamp:'' });
 const timetablePage = ref<InstanceType<typeof TimetablePage>>();
 const notesPage = ref<InstanceType<typeof NotesPage>>();
+const reading = shallowRef<ReadingPosition | null>(null);
+const collapsed = ref(localStorage.getItem('workspace-collapsed') === 'true');
+async function foldSidebar() {
+  const position = notesPage.value?.capture();
+  collapsed.value = !collapsed.value;
+  localStorage.setItem('workspace-collapsed',String(collapsed.value));
+  await nextTick();
+  if (position) notesPage.value?.reposition(position);
+}
+const journalPage = ref<InstanceType<typeof JournalPage>>();
+const projectsPage = ref<InstanceType<typeof ProjectsPage>>();
+const searching = ref(false);
+const repeats = ref(false);
+const captureDialog = ref<HTMLDialogElement>();
+const captureTitle = ref('');
+const commands = ['快速记录','新建待办','新建笔记','新建日程','重复任务','切换主题',
+  ...nav.map(n=>'打开'+n.label),'打开设置'];
+function capture() {
+  if (!settings.value?.session || busy.value || document.querySelector('dialog[open]')) return;
+  error.value = '';
+  captureDialog.value?.showModal();
+}
+async function execute(name:string) {
+  searching.value=false;
+  await nextTick();
+  if (name==='快速记录') capture();
+  else if (name==='新建待办') newTask(false,true);
+  else if (name==='新建日程') newEvent();
+  else if (name==='重复任务') repeats.value=true;
+  else if (name==='切换主题') theme.value=theme.value==='light'?'dark':'light';
+  else if (name==='新建笔记') {
+    if (!await navigate('notes')) return;
+    await nextTick();
+    await notesPage.value?.create();
+  } else if (name==='打开设置') await navigate('settings');
+  else {
+    const entry=nav.find(n=>'打开'+n.label===name);
+    if (entry) await navigate(entry.key);
+  }
+}
+const taskPage = ref(1);
+const locate = ref(0);
+const studyKey = ref(0);
 const focusCourse = ref<{course: Course; day: string} | null>(null);
 const todayCourses = computed(() => lessonsOn(schedule.value, today.value));
 let scheduleSession: string | null = null;
 const error = ref('');
 const notice = ref('');
 const busy = ref(false);
+const undoItems = ref<{key:string; title:string; id:number}[]>([]);
+const planDialog = ref<HTMLDialogElement>();
+const planning = ref<Task>();
+const planDay = ref('');
 const editor = ref<Editor | null>(null);
 const nextEntity = ref<EntityRef | null>(null);
 const theme = ref(localStorage.getItem('workspace-theme') === 'dark' ? 'dark' : 'light');
@@ -57,6 +119,7 @@ watch(reduced, value => {
 const quickTitle = ref('');
 const query = ref('');
 const filter = ref<'all' | 'active' | 'overdue' | TaskStatus>('all');
+watch([query,filter],()=>{taskPage.value=1;});
 const reminderFilter = ref<'all' | 'pending' | 'history'>('all');
 let timer: ReturnType<typeof setInterval>;
 let noticeTimer: ReturnType<typeof setTimeout>;
@@ -136,18 +199,93 @@ const longDate = computed(() => new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric', month: 'long', day: 'numeric', weekday: 'long',
 }).format(dayDate(today.value)));
 
-async function navigate(target: Page, nextFilter: typeof filter.value = 'all') {
-  if (notesPage.value && target !== 'notes') {
-    if (busy.value || !notesPage.value.canLeave()) return;
-    busy.value = true;
-    try { if (!await notesPage.value.flush()) return; }
-    finally { busy.value = false; }
-  }
+async function saveBeforeLeaving() {
+  const writer = notesPage.value ?? journalPage.value;
+  if (!writer) return true;
+  if (!writer.canLeave() || !await writer.flush()) return false;
+  if (notesPage.value) reading.value = notesPage.value.capture();
+  return true;
+}
+
+function switchPage(target:Page, nextFilter:typeof filter.value = 'all') {
   focusCourse.value = null;
+  locate.value = 0;
+  taskPage.value = 1;
   if (target === 'calendar' && page.value !== target) calendarDay.value = today.value;
   page.value = target;
   filter.value = nextFilter;
   query.value = '';
+}
+
+async function navigate(target: Page, nextFilter: typeof filter.value = 'all') {
+  if (busy.value) return false;
+  if ((notesPage.value || journalPage.value) && target !== page.value) {
+    busy.value = true;
+    try { if (!await saveBeforeLeaving()) return false; }
+    finally { busy.value = false; }
+  }
+  switchPage(target,nextFilter);
+  return true;
+}
+
+async function jump(dest:Destination, term='') {
+  searching.value = false;
+  const session = settings.value?.session;
+  if (!session || busy.value) return;
+  const missing = '找不到此记录，请重新搜索。';
+  const {kind,id} = dest;
+  busy.value = true;
+  error.value = '';
+  try {
+    if (!await saveBeforeLeaving() || session!==settings.value?.session) return;
+    if (kind==='note') {
+      const note = await window.workspace.request('note',id,session);
+      if (session!==settings.value?.session) return;
+      if (!note.ok) throw new Error(note.message);
+      reading.value = { id, revision:note.value.revision, query:'', folderId:'all', mode:'编辑',
+        page:1, listTop:0, top:0, previewTop:0,start:0,end:0,match:term };
+      studyKey.value++;
+      switchPage('notes');
+    } else if (kind==='course') {
+      const result = await window.workspace.request('timetable',undefined,session);
+      if (session!==settings.value?.session) return;
+      if (!result.ok) throw new Error(result.message);
+      const course = result.value.courses.find(c=>c.id===id);
+      if (!course || !dest.day || !lessonsOn(result.value,dest.day).some(c=>c.id===id)) throw new Error(missing);
+      schedule.value = result.value;
+      switchPage('timetable');
+      focusCourse.value = {course,day:dest.day};
+      studyKey.value++;
+    } else {
+      const result = await window.workspace.request('snapshot',undefined,session);
+      if (session!==settings.value?.session) return;
+      if (!result.ok) throw new Error(result.message);
+      data.value = result.value;
+      if (kind==='event') {
+        const event = result.value.events.find(e=>e.id===id);
+        if (!event) throw new Error(missing);
+        switchPage('calendar');
+        calendarDay.value = event.allDay ? event.startDate : localDay(new Date(event.startsAt));
+        editEvent(event);
+      } else {
+        const index = result.value.tasks.findIndex(t=>t.id===id);
+        if (index<0) throw new Error(missing);
+        switchPage('tasks');
+        await nextTick();
+        taskPage.value = Math.floor(index/50)+1;
+        locate.value = id;
+        busy.value = false;
+        await nextTick();
+        const row = document.getElementById('task-'+id);
+        row?.scrollIntoView({block:'center'});
+        row?.querySelector<HTMLButtonElement>('button.task-content')?.focus({preventScroll:true});
+      }
+    }
+  } catch(cause) {
+    if (session===settings.value?.session) error.value=(cause as Error).message;
+  } finally {
+    busy.value = false;
+  }
 }
 
 function showCourse(course: Course, day: string) {
@@ -174,6 +312,16 @@ async function refresh() {
     if (state.value.session !== settings.value?.session) {
       schedule.value = { terms: [], courses: [], stamp:'' };
       scheduleSession = null;
+      reading.value = null;
+      searching.value = false;
+      repeats.value = false;
+      captureDialog.value?.close();
+      captureTitle.value='';
+      locate.value = 0;
+      taskPage.value = 1;
+      undoItems.value = [];
+      planDialog.value?.close();
+      planning.value = undefined;
       focusCourse.value = null;
       data.value = { tasks: [], events: [], reminders: [] };
       quickTitle.value = query.value = '';
@@ -212,7 +360,7 @@ async function run<K extends keyof Requests>(
     const result = await window.workspace.request(key, input, settings.value?.session);
     if (!result.ok) {
       error.value = result.message;
-      if (key === 'restore' || key === 'login') await refresh();
+      if (key === 'restore' || key === 'login' || key==='hotkey' || key==='autoBackup') await refresh();
       return;
     }
     const message = success?.(result.value);
@@ -256,27 +404,59 @@ async function openEntity(entity: EntityRef) {
   else editEvent(match);
 }
 
+function pickPlan(task:Task) {
+  planning.value = task;
+  planDay.value = task.planDate ?? today.value;
+  error.value = '';
+  planDialog.value?.showModal();
+}
+function setPlan(day:string|null) {
+  if (!planning.value) return;
+  const id = planning.value.id;
+  void run('planTask',{id,day},()=>{
+    undoItems.value = undoItems.value.filter(item=>item.id !== id);
+    planDialog.value?.close();
+    return day ? '计划日已改为 '+day : '已清空计划日';
+  });
+}
+function dismiss(key:string) {
+  undoItems.value = undoItems.value.filter(item=>item.key !== key);
+}
 function toggleTask(task: Task) {
-  const status = task.status === 'done' ? 'todo' : 'done';
-  void run('statusTask', { id: task.id, status }, () => status === 'done' ? '已完成待办' : '待办已重新打开');
+  if (task.status === 'done') {
+    void run('statusTask',{id:task.id,status:'todo'},()=>{
+      undoItems.value = undoItems.value.filter(item=>item.id!==task.id);
+      return '待办已重新打开';
+    });
+  } else {
+    void run('completeTask',task.id,key=>{ undoItems.value.push({key,title:task.title,id:task.id}); });
+  }
 }
 
-function quickAdd() {
-  if (!quickTitle.value.trim()) return;
+function quickAdd(popup=false) {
+  const title = popup?captureTitle:quickTitle;
+  if (!title.value.trim()) return;
   void run('saveTask', {
     id: null, reminderAt: null,
     task: {
-      title: quickTitle.value, details: '', priority: 'normal', status: 'todo',
+      title: title.value, details: '', priority: 'normal', status: 'todo',
       planDate: null, dueDate: null, inbox: true,
     },
   }, () => {
-    quickTitle.value = '';
+    title.value = '';
+    if (popup) captureDialog.value?.close();
     return '已加入收集箱';
   });
 }
 
 function readReminder(item: Reminder) {
   void run('readReminder', { id: item.id, read: item.readAt === null });
+}
+
+async function setPreference(key:'login'|'hotkey'|'autoBackup', event:Event) {
+  const toggle = event.target as HTMLInputElement;
+  await run(key,toggle.checked);
+  if (settings.value) toggle.checked = settings.value[key];
 }
 
 function chooseWorkspace() {
@@ -287,11 +467,21 @@ function chooseWorkspace() {
 }
 
 function keyboard(event: KeyboardEvent) {
-  if (event.isComposing || event.defaultPrevented) return;
-  if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'n' && settings.value?.directory && !editor.value && !busy.value) {
+  if (event.isComposing || event.defaultPrevented || event.repeat || event.metaKey || event.shiftKey || event.altKey ||
+      !event.ctrlKey || !settings.value?.session || editor.value || busy.value || document.querySelector('dialog[open]')) return;
+  const key = event.key.toLowerCase();
+  if (key === 'k') {
     event.preventDefault();
-    if (document.querySelector('dialog[open]')) return;
+    searching.value = true;
+  }
+  if (key === 's' && (notesPage.value || journalPage.value)) {
+    event.preventDefault();
+    void (notesPage.value ?? journalPage.value)?.flush();
+  }
+  if (key === 'n') {
+    event.preventDefault();
     if (page.value === 'notes') notesPage.value?.create();
+    else if (page.value === 'projects') projectsPage.value?.create();
     else if (page.value === 'timetable') timetablePage.value?.create();
     else if (page.value === 'calendar') newEvent(calendarDay.value);
     else if (page.value === 'reminders') editor.value = { kind: 'reminder' };
@@ -305,6 +495,7 @@ onMounted(() => {
     return;
   }
   unsubscribers.push(window.workspace.onChanged(() => { void refresh(); }),
+    window.workspace.onCapture(capture),
     window.workspace.onOpenEntity((item) => { void openEntity(item); }));
   timer = setInterval(() => { today.value = localDay(); }, 15_000);
   window.addEventListener('keydown', keyboard);
@@ -321,7 +512,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="app-shell" :class="{ onboarding: !settings?.directory }" :inert="busy" :aria-busy="busy">
+  <div class="app-shell" :class="{ onboarding: !settings?.directory, collapsed: collapsed && settings?.directory }" :inert="busy" :aria-busy="busy">
     <aside v-if="settings?.directory" class="sidebar" aria-label="工作台导航">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true"></span>
@@ -330,7 +521,7 @@ onUnmounted(() => {
       <nav>
         <button v-for="item in nav" :key="item.key" class="nav-item" :class="{ current: page === item.key }"
           :aria-current="page === item.key ? 'page' : undefined" :disabled="!settings?.directory"
-          @click="navigate(item.key)">
+          :aria-label="collapsed ? item.label : undefined" :data-label="item.label" :title="item.label" @click="navigate(item.key)">
           <component :is="item.icon" :size="18" />
           <span>{{ item.label }}</span>
           <span v-if="item.key === 'inbox' && inboxTasks.length" class="nav-count">{{ inboxTasks.length }}</span>
@@ -339,7 +530,7 @@ onUnmounted(() => {
       </nav>
       <div class="sidebar-bottom">
         <button class="nav-item" :class="{ current: page === 'settings' }" :disabled="!settings?.directory"
-          :aria-current="page === 'settings' ? 'page' : undefined" @click="navigate('settings')">
+          data-label="设置" aria-label="设置" :aria-current="page === 'settings' ? 'page' : undefined" @click="navigate('settings')">
           <Gear :size="18" /><span>设置</span>
         </button>
         <div class="workspace-indicator"><span></span> 本地工作区</div>
@@ -348,9 +539,19 @@ onUnmounted(() => {
 
     <div class="main-shell">
       <div class="topbar">
-        <div v-if="settings?.directory" class="breadcrumb"><span>工作区</span><span class="slash">/</span><strong>{{ headings[page] }}</strong></div>
+        <div v-if="settings?.directory" class="breadcrumb">
+          <button class="icon-button" :aria-expanded="!collapsed" :aria-label="collapsed?'展开侧栏':'收起侧栏'"
+            :title="collapsed?'展开侧栏':'收起侧栏'" @click="foldSidebar">
+            <PanelLeftOpen v-if="collapsed" :size="18"/><PanelLeftClose v-else :size="18"/>
+          </button>
+          <span>工作区</span><span class="slash">/</span><strong>{{ headings[page] }}</strong>
+        </div>
         <div v-else class="brand"><span class="brand-mark" aria-hidden="true"></span><strong>Personal Workspace</strong></div>
         <div class="top-actions">
+          <button v-if="settings?.session" class="button small quiet" :title="settings.hotkey?'快速记录 Ctrl+Shift+Space':'快速记录'"
+            @click="capture"><Plus :size="16"/>快速记录</button>
+          <button v-if="settings?.session" class="button small secondary open-search" aria-label="搜索工作区"
+            title="搜索工作区 Ctrl+K" @click="searching=true"><Search :size="15"/>搜索工作区 <kbd>Ctrl K</kbd></button>
           <button v-if="settings?.directory" class="icon-button bell-button" aria-label="打开提醒中心" @click="navigate('reminders')">
             <Bell :size="19" /><span v-if="unread" class="notification-dot"></span>
           </button>
@@ -360,7 +561,7 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
-      <main class="content">
+      <main class="content" :key="page">
         <div v-if="error" class="alert" role="alert">
           <CircleAlert :size="18" /><span>{{ error }}</span>
           <button class="icon-button" aria-label="关闭错误提示" @click="error = ''"><X :size="17" /></button>
@@ -382,7 +583,7 @@ onUnmounted(() => {
             <p v-if="settings.issue" class="inline-error" role="alert">{{ settings.issue }}</p>
             <label class="check-field login-choice">
               <input type="checkbox" :checked="settings.login" :disabled="busy"
-                @change="run('login', ($event.target as HTMLInputElement).checked)">
+                @change="setPreference('login',$event)">
               登录 Windows 后从托盘启动
             </label>
             <div class="setup-actions">
@@ -406,9 +607,12 @@ onUnmounted(() => {
             <button v-else-if="page === 'reminders'" class="button primary" @click="editor = { kind: 'reminder' }">
               <Plus :size="18" />新建提醒
             </button>
-            <button v-else-if="page === 'home' || page === 'tasks' || page === 'inbox'" class="button primary" @click="newTask(page === 'inbox', page === 'home')">
-              <Plus :size="18" />新建待办
-            </button>
+            <div v-else-if="page === 'home' || page === 'tasks' || page === 'inbox'" class="study-row">
+              <button v-if="page==='tasks'" class="button secondary" @click="repeats=true"><Repeat2 :size="16"/>重复任务</button>
+              <button class="button primary" title="新建待办 Ctrl+N" @click="newTask(page === 'inbox', page === 'home')">
+                <Plus :size="18" />新建待办
+              </button>
+            </div>
           </header>
 
           <template v-if="page === 'home'">
@@ -441,7 +645,7 @@ onUnmounted(() => {
                     <h3>{{ group.label }} <span>{{ group.tasks.length }}</span></h3>
                     <PagedRows :rows="group.tasks" v-slot="{ items }">
                       <TaskRow v-for="task in items" :key="task.id" :task="task" :today="today" :disabled="busy"
-                        @edit="editTask" @toggle="toggleTask" />
+                        @edit="editTask" @toggle="toggleTask" @plan="pickPlan" />
                     </PagedRows>
                   </section>
                 </div>
@@ -485,7 +689,7 @@ onUnmounted(() => {
           </template>
 
           <template v-else-if="page === 'tasks' || page === 'inbox'">
-            <form v-if="page === 'inbox'" class="quick-add panel" @submit.prevent="quickAdd">
+            <form v-if="page === 'inbox'" class="quick-add panel" @submit.prevent="quickAdd()">
               <Inbox :size="20" />
               <input v-model="quickTitle" maxlength="200" aria-label="快速收集待办" placeholder="记录一件稍后整理的事">
               <button class="button primary" type="submit" :disabled="!quickTitle.trim() || busy"><Plus :size="17" />收集</button>
@@ -499,9 +703,10 @@ onUnmounted(() => {
                 </select>
               </div>
               <div class="list-body">
-                <PagedRows :key="JSON.stringify([page, query, filter])" :rows="visibleTasks" v-slot="{ items }">
+                <PagedRows :rows="visibleTasks" v-model:page="taskPage" v-slot="{ items }">
                   <TaskRow v-for="task in items" :key="task.id" :task="task" :today="today" :disabled="busy"
-                    @edit="editTask" @toggle="toggleTask" />
+                    :id="'task-'+task.id" :class="{'study-target':locate===task.id}"
+                    @edit="editTask" @toggle="toggleTask" @plan="pickPlan" />
                 </PagedRows>
                 <div v-if="!visibleTasks.length" class="empty">
                   <span class="feature-icon accent"><Inbox v-if="page === 'inbox'" :size="25" /><ListTodo v-else :size="25" /></span>
@@ -511,8 +716,13 @@ onUnmounted(() => {
             </section>
           </template>
 
-          <NotesPage v-else-if="page === 'notes' && settings.session" :key="settings.session" ref="notesPage" :session="settings.session" />
-          <TimetablePage v-else-if="page === 'timetable' && settings.session" :key="settings.session" ref="timetablePage"
+          <JournalPage v-else-if="page === 'journal' && settings.session" :key="settings.session" ref="journalPage"
+            :session="settings.session" :today="today" :data="data" :schedule="schedule" />
+          <StatisticsPage v-else-if="page === 'statistics'" :today="today" :tasks="data.tasks"/>
+          <ProjectsPage v-else-if="page === 'projects' && settings.session" :key="settings.session" ref="projectsPage"
+            :session="settings.session" :data="data" @open="jump" />
+          <NotesPage v-else-if="page === 'notes' && settings.session" :key="settings.session+studyKey" ref="notesPage" :session="settings.session" :position="reading" />
+          <TimetablePage v-else-if="page === 'timetable' && settings.session" :key="settings.session+studyKey" ref="timetablePage"
             v-model="schedule" :today="today" :session="settings.session" :focus="focusCourse" />
           <MonthCalendar v-model:selected="calendarDay" v-else-if="page === 'calendar'" :today="today" :tasks="data.tasks" :events="data.events"
             :schedule="schedule" @course="showCourse"
@@ -554,9 +764,13 @@ onUnmounted(() => {
                 </div>
                 <div class="setting-item"><div><strong>登录时启动</strong><p>登录 Windows 后在托盘中检查提醒。</p></div>
                   <label class="switch"><input type="checkbox" aria-label="登录时启动" :disabled="busy" :checked="settings.login"
-                    @change="run('login', ($event.target as HTMLInputElement).checked)"><span></span></label>
+                    @change="setPreference('login',$event)"><span></span></label>
                 </div>
-                <div class="setting-item"><div><strong>减少动效</strong><p>关闭课表切换和控件过渡。默认跟随系统。</p></div>
+                <div class="setting-item"><div><strong>全局快捷记录</strong><p>在其他应用中按 Ctrl+Shift+Space 打开收集框。工作台需在运行。</p></div>
+                  <label class="switch"><input type="checkbox" aria-label="全局快捷记录" :checked="settings.hotkey"
+                    @change="setPreference('hotkey',$event)"><span></span></label>
+                </div>
+                <div class="setting-item"><div><strong>减少动效</strong><p>关闭切页和控件动效。默认跟随系统。</p></div>
                   <label class="switch"><input type="checkbox" aria-label="减少动效" v-model="reduced"><span></span></label>
                 </div>
               </div>
@@ -564,6 +778,13 @@ onUnmounted(() => {
             <section class="panel">
               <div class="panel-head"><h2>备份与恢复</h2><ArrowDownToLine :size="18" /></div>
               <div class="settings-body">
+                <div class="setting-item"><div><strong>每日自动备份</strong>
+                  <p>本机打开此工作区时，每天在 automatic-backups 目录保留首次快照。请定期清理并另存到其他磁盘。</p>
+                  <p class="path" v-if="settings.lastBackup" :title="settings.lastBackup">{{settings.lastBackup}}</p>
+                </div>
+                  <label class="switch"><input type="checkbox" aria-label="每日自动备份" :checked="settings.autoBackup"
+                    @change="setPreference('autoBackup',$event)"><span></span></label>
+                </div>
                 <div class="setting-item"><div><strong>保存备份</strong><p>将当前工作区导出为 .pwsbackup 文件。</p></div>
                   <button class="button secondary small" :disabled="busy" @click="run('backup', undefined, (path) => path && '备份已保存：' + path)">保存备份</button>
                 </div>
@@ -581,6 +802,44 @@ onUnmounted(() => {
     </div>
   </div>
   <div v-if="notice" class="toast" role="status"><Check :size="17" /> {{ notice }}</div>
+  <WorkspaceSearch v-if="searching && settings?.session" :commands="commands" :session="settings.session"
+    @close="searching=false" @pick="jump" @execute="execute"/>
+  <dialog ref="captureDialog" class="editor" aria-label="快速记录" :inert="busy">
+    <form class="editor-form" @submit.prevent="quickAdd(true)">
+      <header class="editor-head"><Inbox :size="18"/><h2>快速记录</h2>
+        <button type="button" class="icon-button" aria-label="关闭记录" @click="captureDialog?.close()"><X :size="16"/></button>
+      </header>
+      <div class="editor-body">
+        <input v-model="captureTitle" maxlength="200" required autofocus aria-label="记录内容" placeholder="记下一个想法或待办">
+        <p v-if="error" class="inline-error" role="alert">{{error}}</p>
+      </div>
+      <footer class="editor-footer"><span class="spacer study-hint">Enter 保存　 Esc 收起</span>
+        <button class="button primary" :disabled="!captureTitle.trim()">加入收集箱</button></footer>
+    </form>
+  </dialog>
+  <RepeatDialog v-if="repeats && settings?.session" :session="settings.session" @close="repeats=false" @changed="refresh"/>
+  <div class="undo-stack" :inert="busy">
+    <UndoToast v-for="item in undoItems" :key="item.key" :title="item.title"
+      @close="dismiss(item.key)" @undo="run('undoTask',item.key,()=>{dismiss(item.key); return '已撤销完成';})"/>
+  </div>
+  <dialog ref="planDialog" class="editor plan-dialog" aria-label="安排日期" :inert="busy" @close="planning=undefined">
+    <form v-if="planning" class="editor-form" @submit.prevent="setPlan(planDay)">
+      <header class="editor-head"><h2>{{ planning.title }}</h2>
+        <button type="button" class="icon-button" aria-label="关闭改期" @click="planDialog?.close()"><X :size="16"/></button>
+      </header>
+      <div class="editor-body">
+        <div class="study-row">
+          <button type="button" class="button secondary" @click="setPlan(today)">今天</button>
+          <button type="button" class="button secondary" @click="setPlan(addDays(today,1))">明天</button>
+          <button type="button" class="button quiet" @click="setPlan(null)">清空计划</button>
+        </div>
+        <div class="study-row"><input type="date" aria-label="选择计划日" v-model="planDay" required>
+          <button class="button primary">确定</button></div>
+        <p class="study-hint">截止日 {{ planning.dueDate ?? '未设置' }}，改期后日程和提醒时间保持不变。</p>
+        <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
+      </div>
+    </form>
+  </dialog>
   <WorkspaceEditor v-if="editor && settings?.session" :key="settings.session" :session="settings.session" :editor="editor" :snapshot="data" @close="editor = null"
     @saved="(message) => { editor = null; inform(message); refresh(); }" />
 </template>

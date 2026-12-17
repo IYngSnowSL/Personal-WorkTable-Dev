@@ -92,3 +92,36 @@ export function calendarGrid(month: string, tasks: Task[], events: CalendarEvent
   }
   return grid;
 }
+
+export function statistics(tasks: Task[], from:string, to:string) {
+  if (![from,to].every(d=>/^\d{4}-\d{2}-\d{2}$/.test(d) && localDay(dayDate(d))===d)
+    || from>to || Date.parse(to)-Date.parse(from)>365*86_400_000) {
+    throw new Error('请选择有效的起止日期，最多 366 天。');
+  }
+  const length = (Date.parse(to)-Date.parse(from))/86_400_000+1;
+  const days = Array.from({length},(_,i)=>({day:addDays(from,i),due:0,completed:0}));
+  const index = new Map(days.map(row=>[row.day,row]));
+  let due=0,done=0,onTime=0,completed=0,cancelled=0;
+  for (const task of tasks) {
+    const bucket = task.dueDate && index.get(task.dueDate);
+    if (task.status==='cancelled') {
+      if (bucket) cancelled++;
+      continue;
+    }
+    const actual = task.completedAt===null ? null : localDay(new Date(task.completedAt));
+    if (bucket) {
+      bucket.due++;
+      due++;
+      if (actual) {
+        done++;
+        if (actual <= bucket.day) onTime++;
+      }
+    }
+    const day = actual && index.get(actual);
+    if (day) {
+      day.completed++;
+      completed++;
+    }
+  }
+  return { days, totals:{due,done,onTime,completed,cancelled,rate:due?Math.round(done/due*1000)/10:null} };
+}

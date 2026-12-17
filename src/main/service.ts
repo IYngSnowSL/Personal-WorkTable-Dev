@@ -7,6 +7,9 @@ import { transaction } from './database';
 import * as check from './validation';
 import { School } from './school';
 import { Notes } from './notes';
+import { Projects } from './projects';
+import { search } from './search';
+import { Recurring } from './recurring';
 
 type Row = Record<string, SQLOutputValue>;
 export const RECOVERY_MS = 72 * 60 * 60 * 1000;
@@ -43,16 +46,29 @@ function toReminder(row: Row): Reminder {
 
 export class WorkspaceService {
   readonly session = randomUUID();
+  private readonly undo = new Map<string,{ task:Task; ids:number[]; expires:number }>();
+
+  private invalidateUndo(id: number) {
+    for (const [key, item] of this.undo) {
+      if (item.task.id === id || item.expires <= this.now()) this.undo.delete(key);
+    }
+  }
 
   readonly school: School;
   readonly notes: Notes;
+  readonly projects: Projects;
+  readonly recurring: Recurring;
 
   constructor(readonly db: DatabaseSync, private readonly now: () => number = Date.now) {
     this.school = new School(db, run => this.atomic(run));
     this.notes = new Notes(db, now, run => this.atomic(run));
+    this.projects = new Projects(db);
+    this.recurring = new Recurring(db,run=>this.atomic(run),task=>this.writeTask(null,task));
   }
 
   close(): void { this.db.close(); }
+
+  search(input:unknown) { return search(this.db,input); }
 
   atomic<T>(run: () => T): T { return transaction(this.db, run); }
 
@@ -93,12 +109,57 @@ export class WorkspaceService {
       UPDATE tasks SET title=?,details=?,priority=?,status=?,inbox=?,plan_date=?,due_date=?,completed_at=?
       WHERE id=? RETURNING *
     `).get(...values, id);
+    this.invalidateUndo(id);
     if (task.status === 'done' || task.status === 'cancelled') {
       this.stopReminders({ kind: 'task', id });
     } else {
       this.db.prepare("UPDATE reminders SET title=? WHERE task_id=? AND status='pending'").run(task.title, id);
     }
     return toTask(row!);
+  }
+
+  planTask(input: unknown): Task {
+    const row = check.record(input);
+    const day = row.day === null ? null : check.day(row.day);
+    const task = this.db.prepare('UPDATE tasks SET plan_date=? WHERE id=? RETURNING *').get(day,check.id(row.id));
+    if (!task) throw new check.InputError('这项待办已经不存在。');
+    this.invalidateUndo(Number(task.id));
+    return toTask(task);
+  }
+
+  completeTask(input: unknown): string {
+    const id = check.id(input);
+    const entry = this.atomic(() => {
+      const task = this.task(id);
+      if (task.status !== 'todo' && task.status !== 'doing') throw new check.InputError('待办状态已变更。');
+      const rows = this.db.prepare("SELECT id FROM reminders WHERE task_id=? AND status='pending'").all(id);
+      this.writeTask(id,{...task,status:'done'});
+      return {task, ids:rows.map(r=>Number(r.id)), expires:this.now()+300_000};
+    });
+    const key = randomUUID();
+    this.undo.set(key,entry);
+    return key;
+  }
+
+  undoTask(input: unknown): Task {
+    const key = check.text(input,64,'撤销凭据',true);
+    const entry = this.undo.get(key);
+    if (!entry || entry.expires <= this.now()) throw new check.InputError('撤销已失效，请重新打开待办。');
+    const {task,ids} = entry;
+    const restored = this.atomic(() => {
+      const row = this.db.prepare("UPDATE tasks SET status=?,completed_at=NULL WHERE id=? AND status='done' RETURNING *")
+        .get(task.status,task.id);
+      if (!row) throw new check.InputError('待办已修改或删除。');
+      const restore = this.db.prepare(`UPDATE reminders AS r SET status='pending'
+        WHERE id=? AND task_id=? AND status='cancelled' AND fire_at>?
+        AND NOT EXISTS(SELECT 1 FROM reminders p WHERE p.task_id=r.task_id
+          AND p.fire_at=r.fire_at AND p.status='pending')`);
+      const now = this.now();
+      for (const id of ids) restore.run(id,task.id,now);
+      return toTask(row);
+    });
+    this.undo.delete(key);
+    return restored;
   }
 
   setTaskStatus(rawId: unknown, rawStatus: unknown): Task {
@@ -113,6 +174,7 @@ export class WorkspaceService {
       this.task(id);
       this.stopReminders({ kind: 'task', id });
       this.db.prepare('DELETE FROM tasks WHERE id=?').run(id);
+      this.invalidateUndo(id);
     });
   }
 

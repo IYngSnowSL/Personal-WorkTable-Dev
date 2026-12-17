@@ -43,7 +43,7 @@ test('Windows 安装升级后重新打开同一份工作区', { timeout: 40000 }
   await page.getByText(title, { exact: true }).click();
   assert.equal(await page.getByLabel('计划日').inputValue(), '2026-12-11');
   assert.equal(await page.getByLabel('截止日期', { exact: true }).inputValue(), '2026-12-18');
-  if (initial && version === '0.2.0') {
+  if (initial && (version === '0.2.0' || version === '0.2.1')) {
     const result = await page.evaluate(async () => {
       const {session} = (await window.workspace.request('settings')).value;
       async function save(key,input) {
@@ -59,7 +59,7 @@ test('Windows 安装升级后重新打开同一份工作区', { timeout: 40000 }
     });
     assert.equal(result.revision,2);
   }
-  if (!initial && (version === '0.2.0' || version === '0.2.1')) {
+  if (!initial && ['0.2.0','0.2.1','0.6.0'].includes(version)) {
     const { readdirSync } = require('node:fs');
     const { validateBackup } = require('../out/electron/main/database');
     const protection = join(folder,'protection');
@@ -67,9 +67,9 @@ test('Windows 安装升级后重新打开同一份工作区', { timeout: 40000 }
     assert.equal(files.length,1);
     const db = validateBackup(join(protection,files[0]));
     try {
-      assert.equal(db.prepare('PRAGMA user_version').get().user_version, version === '0.2.0' ? 1 : 2);
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version, {'0.2.0':1,'0.2.1':2,'0.6.0':3}[version]);
       assert.equal(db.prepare('SELECT title FROM tasks').get().title, title);
-      if (version === '0.2.1') {
+      if (version === '0.2.1' || version === '0.6.0') {
         assert.equal(db.prepare('SELECT count(*) AS n FROM courses').get().n,2);
         const [table,note] = await page.evaluate(async () => {
           const {session} = (await window.workspace.request('settings')).value;
@@ -80,6 +80,15 @@ test('Windows 安装升级后重新打开同一份工作区', { timeout: 40000 }
         assert.notEqual(table.courses[0].groupId,table.courses[1].groupId);
         assert.equal(note.body,'保留修订后的正文');
         assert.equal(note.revision,2);
+        if (version==='0.6.0') {
+          const {DatabaseSync} = require('node:sqlite');
+          const current = new DatabaseSync(join(folder,'workspace.sqlite'),{readOnly:true});
+          try {
+            assert.equal(current.prepare('PRAGMA user_version').get().user_version,6);
+            assert.equal(current.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+            assert.deepEqual(current.prepare('PRAGMA foreign_key_check').all(),[]);
+          } finally {current.close();}
+        }
       }
     } finally { db.close(); }
   }

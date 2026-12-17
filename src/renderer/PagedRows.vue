@@ -1,9 +1,9 @@
 <script setup lang="ts" generic="T">
-import { computed, ref, watch } from 'vue';
+import { computed, watch } from 'vue';
 import { pageSlice } from '../shared/pages';
 
 const props = defineProps<{ rows: T[]; size?: number }>();
-const page = ref(1);
+const page = defineModel<number>('page', {default:1});
 const chunk = computed(() => pageSlice(props.rows, page.value, props.size));
 watch(() => chunk.value.page, (current) => { page.value = current; });
 </script>

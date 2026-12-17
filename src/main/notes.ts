@@ -2,6 +2,8 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { bodyLimit, type Folder, type Note, type NoteList, type NoteSummary } from '../shared/notes';
 import * as check from './validation';
 import { InputError } from './validation';
+import type { Journal, ReviewEntry } from '../shared/model';
+import { addDays } from '../shared/dates';
 
 type Row = Record<string, SQLOutputValue>;
 const fields = 'id,folder_id AS folderId,title,updated_at AS updatedAt,revision';
@@ -24,7 +26,14 @@ function readFolder(row: Row): Folder {
   return { id:check.id(row.id), name:check.text(row.name, 80, '目录名称', true) };
 }
 
-export function validateNotes(db: DatabaseSync) {
+export function validateNotes(db: DatabaseSync, version: number) {
+  if (version >= 4) {
+    for (const row of db.prepare('SELECT * FROM journal').iterate()) {
+      check.day(row.day);
+      body(row.body);
+      check.id(row.revision);
+    }
+  }
   for (const row of db.prepare('SELECT * FROM folders').iterate()) readFolder(row);
   for (const row of db.prepare('SELECT '+fields+',body FROM notes').iterate()) {
     summary(row);
@@ -35,6 +44,33 @@ export function validateNotes(db: DatabaseSync) {
 export class Notes {
   constructor(private readonly db: DatabaseSync, private readonly now: () => number,
     private readonly atomic: (fn: () => void) => void) {}
+
+  journal(input: unknown): Journal {
+    const day = check.day(input);
+    const row = this.db.prepare('SELECT * FROM journal WHERE day=?').get(day);
+    return row ? { day, body:body(row.body), revision:check.id(row.revision) } : { day, body:'', revision:0 };
+  }
+
+  saveJournal(input: unknown): Journal {
+    const row = check.record(input);
+    const day = check.day(row.day);
+    const content = body(row.body);
+    const revision = row.revision === 0 ? 0 : check.id(row.revision);
+    const change = revision === 0
+      ? this.db.prepare('INSERT INTO journal(day,body,revision) VALUES(?,?,1) ON CONFLICT DO NOTHING').run(day,content)
+      : this.db.prepare('UPDATE journal SET body=?,revision=revision+1 WHERE day=? AND revision=?').run(content,day,revision);
+    if (!change.changes) throw new InputError('心得已更新，请先保留草稿再重新打开。');
+    return { day, body:content, revision:revision+1 };
+  }
+
+  review(input: unknown): ReviewEntry[] {
+    const row = check.record(input);
+    const from = check.day(row.from), to = check.day(row.to);
+    if (from > to || addDays(to,-365) > from) throw new InputError('请选择一年内的回顾区间。');
+    return this.db.prepare(`SELECT day, substr(body,1,100) AS excerpt FROM journal
+      WHERE day BETWEEN ? AND ? AND length(trim(body))>0 ORDER BY day DESC`).all(from,to)
+      .map(item=>({ day:String(item.day), excerpt:String(item.excerpt) }));
+  }
 
   list(input: unknown): NoteList {
     const row = check.record(input);

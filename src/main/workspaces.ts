@@ -6,13 +6,15 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DATABASE_NAME, openDatabase, validateBackup } from './database';
 import { WorkspaceService } from './service';
-import { InputError } from './validation';
+import { InputError, day as validateDay } from './validation';
+import { localDay } from '../shared/dates';
+import { constants } from 'node:fs';
 import type { RestoreMode, RestoreResult, Settings } from '../shared/model';
 
 export const BACKUP_EXTENSION = '.pwsbackup';
 
-type Preferences = { directory: string | null; login: boolean };
-const defaults: Preferences = { directory: null, login: true };
+type Preferences = { directory: string | null; login: boolean; backupDirectories:string[]; hotkey:boolean };
+const defaults: Preferences = { directory: null, login: true, backupDirectories:[], hotkey:false };
 
 function tempBeside(destination: string): string {
   return join(dirname(destination), '.pws-' + randomUUID() + '.tmp');
@@ -42,6 +44,7 @@ export class Workspaces {
   private issue: string | null = null;
   private current: WorkspaceService | null = null;
   private busy = false;
+  private lastBackup: string | null = null;
 
   constructor(
     private readonly prefsFile: string,
@@ -66,7 +69,10 @@ export class Workspaces {
       const raw: unknown = JSON.parse(readFileSync(this.prefsFile, 'utf8'));
       if (!raw || typeof raw !== 'object' || !('directory' in raw) ||
           (raw.directory !== null && typeof raw.directory !== 'string')) throw new Error('prefs format');
-      this.prefs = { directory: raw.directory, login: 'login' in raw ? raw.login === true : true };
+      const backupDirectories = 'backupDirectories' in raw && Array.isArray(raw.backupDirectories)
+        ? raw.backupDirectories.filter((s):s is string=>typeof s==='string') : [];
+      this.prefs = { directory: raw.directory, login: 'login' in raw ? raw.login === true : true, backupDirectories,
+        hotkey:'hotkey' in raw && raw.hotkey===true };
       if (this.prefs.directory) {
         this.prefs.directory = this.userDirectory(this.prefs.directory);
         this.current = this.open(this.prefs.directory, false);
@@ -79,6 +85,8 @@ export class Workspaces {
 
   settings(): Settings {
     return { directory: this.current ? this.prefs.directory : null, session: this.current?.session ?? null,
+      autoBackup:!!this.current && this.prefs.backupDirectories.includes(this.prefs.directory!),
+      lastBackup:this.lastBackup, hotkey:this.prefs.hotkey,
       login: this.prefs.login, issue: this.issue };
   }
 
@@ -138,6 +146,7 @@ export class Workspaces {
     }
     this.current?.close();
     this.current = next;
+    this.lastBackup = null;
     this.issue = null;
   }
 
@@ -152,6 +161,39 @@ export class Workspaces {
   setLogin(login: boolean): Settings {
     this.savePrefs({ ...this.prefs, login });
     return this.settings();
+  }
+
+  setHotkey(hotkey:boolean) {
+    this.savePrefs({...this.prefs,hotkey});
+  }
+
+  setAutoBackup(enabled:boolean) {
+    this.service();
+    const directory = this.prefs.directory!;
+    const backupDirectories = this.prefs.backupDirectories.filter(path=>path!==directory);
+    if (enabled) backupDirectories.push(directory);
+    this.savePrefs({...this.prefs,backupDirectories});
+    if (!enabled) this.lastBackup = null;
+  }
+
+  automaticBackup(today=localDay()):string|null {
+    if (!this.settings().autoBackup || this.busy) return null;
+    const directory = join(this.prefs.directory!,'automatic-backups');
+    const file = join(directory,'Personal-Workspace-'+validateDay(today)+BACKUP_EXTENSION);
+    if (isSymbolic(directory) || isSymbolic(file)) throw new InputError('自动备份不能使用快捷路径。');
+    if (file===this.lastBackup && existsSync(file)) return file;
+    mkdirSync(directory,{recursive:true});
+    if (existsSync(file)) validateBackup(file).close();
+    else {
+      const stage = tempBeside(file);
+      try {
+        this.service().db.prepare('VACUUM INTO ?').run(stage);
+        validateBackup(stage).close();
+        copyFileSync(stage,file,constants.COPYFILE_EXCL);
+      } finally { rmSync(stage,{force:true}); }
+    }
+    this.lastBackup = file;
+    return file;
   }
 
   exportMarkdown(session: unknown, noteId: unknown, target: string) {

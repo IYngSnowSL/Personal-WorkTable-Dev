@@ -388,3 +388,352 @@ test('离线粘贴、核对、原子重试、归组与去重，取消和还原�
   await click('取消');
   assert.deepEqual(errors,[]);
 });
+
+test('心得切换日期前保存并按周期回顾，当日显示关联事项', async t => {
+  const {page,click,field,today,errors,shot} = await setupSchool(t);
+  await click('工作台');
+  await click('新建待办');
+  await field('标题').fill('整理实验报告');
+  await click('保存');
+  await click('每日心得');
+  await page.getByText('整理实验报告').waitFor();
+  await field('心得正文').fill('## 完成了实验\n\n复习 $x^2$');
+  await click('预览');
+  await page.locator('.markdown-preview .katex').waitFor();
+  await click('前一天');
+  await page.waitForFunction(day=>document.querySelector('[aria-label="心得日期"]').value !== day,today);
+  await click('编辑');
+  assert.equal(await field('心得正文').inputValue(),'');
+  await field('心得正文').fill('昨天的记录');
+  await click('回到今天');
+  await page.getByText('昨天的记录',{exact:true}).waitFor();
+  assert.match(await field('心得正文').inputValue(),/完成了实验/);
+  await field('回顾周期').selectOption('30');
+  await shot('journal');
+  await click('设置');
+  await click('保存备份');
+  await page.getByText(/备份已保存/).waitFor();
+  await click('每日心得');
+  await field('心得正文').fill('改动');
+  await click('设置');
+  await click('替换当前工作区');
+  await page.getByText(/工作区已替换/).waitFor();
+  await click('每日心得');
+  await field('心得正文').waitFor();
+  assert.match(await field('心得正文').inputValue(),/完成了实验/);
+  assert.deepEqual(errors,[]);
+});
+
+test('长笔记切页续写、折叠侧栏和切换工作区的定位隔离', async t=>{
+  const {click,field,page,errors,shot} = await setupSchool(t);
+  await click('笔记');
+  await click('新建目录');
+  await field('目录名称').fill('实验');
+  await click('保存目录');
+  await click('新建笔记');
+  await field('笔记标题').fill('长文');
+  const content = '# 复习\n\n$y=x$\n\n```js\nlet a=1\n```\n\n'+'中文段落\n\n'.repeat(120);
+  await field('Markdown 正文').fill(content);
+  await click('分屏');
+  await page.locator('.katex').waitFor();
+  await field('搜索笔记').fill('复习');
+  const body = field('Markdown 正文');
+  await body.fill(content+'最后输入');
+  await body.evaluate(el=>{
+    el.setSelectionRange(150,162);
+    el.scrollTop=770;
+    document.querySelector('.markdown-preview').scrollTop=580;
+  });
+  await click('课表');
+  await click('笔记');
+  await body.waitFor();
+  await page.locator('.katex').waitFor();
+  assert.equal(await body.inputValue(),content+'最后输入');
+  assert.equal(await field('搜索笔记').inputValue(),'复习');
+  assert.equal(await field('筛选目录').inputValue(),'1');
+  await page.waitForFunction(()=>document.querySelector('.markdown-preview').scrollTop===580);
+  assert.deepEqual(await body.evaluate(el=>[el.selectionStart,el.selectionEnd,el.scrollTop]),[150,162,770]);
+  await click('收起侧栏');
+  assert.ok(await page.locator('.sidebar').evaluate(el=>el.clientWidth<100));
+  await page.setViewportSize({width:1024,height:640});
+  await shot('resume');
+  await page.keyboard.press('Control+Shift+n');
+  assert.equal(await field('笔记标题').inputValue(),'长文');
+  await click('展开侧栏');
+  await click('设置');
+  await click('保存备份');
+  await page.getByText(/备份已保存/).waitFor();
+  await click('替换当前工作区');
+  await page.getByText(/工作区已替换/).waitFor();
+  await click('笔记');
+  assert.equal(await field('搜索笔记').inputValue(),'');
+  assert.equal(await body.count(),0);
+  assert.deepEqual(errors,[]);
+});
+
+test('待办行改期、过滤后连续完成两项并分别撤销', async t=>{
+  const {page,click,field,today,errors}=await setupSchool(t);
+  await click('工作台');
+  for (const name of ['温习高数','学习英语']) {
+    await click('新建待办');
+    await field('标题').fill(name);
+    await click('保存');
+    await page.getByText(name,{exact:true}).waitFor();
+  }
+  await click('改期 温习高数');
+  await click('明天');
+  await page.locator('.task-row').filter({hasText:'温习高数'}).waitFor({state:'hidden'});
+  await click('待办事项');
+  await field('按状态筛选').selectOption('active');
+  await click('完成 学习英语');
+  await click('完成 温习高数');
+  await page.getByText('没有匹配的待办').waitFor();
+  await click('撤销 学习英语');
+  await click('撤销 温习高数');
+  await page.getByRole('button',{name:'完成 学习英语'}).waitFor();
+  await click('编辑 温习高数');
+  assert.equal(await field('计划日').inputValue(), require('../out/electron/shared/dates').addDays(today,1));
+  await click('取消');
+  assert.deepEqual(errors,[]);
+});
+
+async function seedStudy(page, today) {
+  await page.evaluate(async day=>{
+    const session = (await window.workspace.request('settings')).value.session;
+    const save=async(key,input)=>{
+      const res=await window.workspace.request(key,input,session);
+      if(!res.ok) throw Error(res.message);
+      return res.value;
+    };
+    const task={title:'网络作业',details:'',status:'doing',priority:'normal',inbox:false,planDate:day,dueDate:day};
+    await save('saveTask',{id:null,task,reminderAt:null});
+    for(let i=0;i<50;i++) await save('saveTask',{id:null,task:{...task,title:'练习'+i,planDate:null,dueDate:null},reminderAt:null});
+    await save('saveNote',{id:null,title:'课后笔记',body:'第一章 网络协议',folderId:null,revision:null});
+    await save('saveEvent',{id:null,event:{title:'网络讨论',allDay:true,startDate:'2027-01-03',endDate:'2027-01-03',details:'',taskId:null},reminderAt:null});
+    await save('saveCourse',{id:null,termId:1,weekday:1,title:'网络课',teacher:'陈老师',room:'机房',start:'08:00',end:'09:40',firstWeek:1,lastWeek:16,cycle:'even'});
+  },today);
+  await page.reload();
+  await page.getByRole('heading',{name:'今日工作台'}).waitFor();
+}
+
+test('项目关联与解除、顶部跨模块搜索和精确跳转', async t=>{
+  const {page,click,field,today,shot,errors}=await setupSchool(t);
+  await seedStudy(page,today);
+  await click('项目');
+  await click('新建项目');
+  await field('项目名称').fill('网络实验');
+  await field('项目说明').fill('复习与阶段汇报');
+  await click('保存项目');
+  for(const [type,name] of [['待办','网络作业'],['笔记','课后笔记'],['日程','网络讨论']]){
+    await click('关联'+type);
+    await field('查找资料').fill(name);
+    await click('添加 '+name);
+  }
+  await page.getByText('0 / 1',{exact:true}).waitFor();
+  await shot('project');
+  await click('解除关联 课后笔记');
+  await click('搜索工作区');
+  const search=async q=>{
+    await field('搜索关键词').fill(q);
+    await page.locator('.search-hit').first().waitFor();
+  };
+  await search('网络');
+  await page.waitForFunction(()=>document.querySelectorAll('.search-hit').length===4);
+  await shot('search');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Control+k');
+  await search('网络协议');
+  await page.keyboard.press('Enter');
+  const body=field('Markdown 正文');
+  await body.waitFor();
+  await page.waitForFunction(()=>{const e=document.querySelector('.draft textarea');return e.value.slice(e.selectionStart,e.selectionEnd)==='网络协议';});
+  await body.fill('网络协议 · 保存后定位');
+  await page.keyboard.press('Control+k');
+  await search('网络作业');
+  await page.keyboard.press('Enter');
+  await page.locator('.task-row').getByText('网络作业',{exact:true}).waitFor();
+  await click('完成 网络作业');
+  await click('项目');
+  await page.getByText('1 / 1',{exact:true}).waitFor();
+  await click('搜索工作区');
+  await search('网络讨论');
+  await page.keyboard.press('Enter');
+  await field('标题').waitFor();
+  assert.equal(await field('标题').inputValue(),'网络讨论');
+  await click('取消');
+  await page.locator('.calendar-detail').getByText('网络讨论').waitFor();
+  await click('搜索工作区');
+  await search('网络课');
+  await page.keyboard.press('Enter');
+  await field('课程名称').waitFor();
+  assert.equal(await field('课程名称').inputValue(),'网络课');
+  await click('取消');
+  assert.equal(await field('教学周').inputValue(),'2');
+  await click('笔记');
+  await body.waitFor();
+  assert.equal(await body.inputValue(),'网络协议 · 保存后定位');
+  assert.deepEqual(errors,[]);
+});
+
+test('统计区间与每日趋势可核对，窄窗口和深色下可读', async t=>{
+  const {page,click,field,shot,errors,today} = await setupSchool(t);
+  await seedStudy(page,today);
+  await click('完成 网络作业');
+  await click('统计');
+  await page.getByText('100%',{exact:true}).waitFor();
+  await click('关闭完成提示');
+  await click('近 7 天');
+  assert.equal(await page.locator('.trend-day').count(),7);
+  await page.locator('.trend-day').last().click();
+  await page.getByText(/截止 1 项.*实际完成 1 项/).waitFor();
+  await shot('statistics');
+  await click('切换深色');
+  await page.setViewportSize({width:1024,height:640});
+  await click('近 30 天');
+  assert.ok(await page.locator('.content').evaluate(e=>e.scrollWidth<=e.clientWidth));
+  await field('统计开始日期').fill('2032-01-01');
+  await page.getByText(/最多 366 天/).waitFor();
+  await click('近 7 天');
+  await shot('statistics-dark');
+  assert.deepEqual(errors,[]);
+});
+
+test('重复规则和每日备份可从界面启停，重启后不重复生成', async t=>{
+  const {page,click,field,today,app,directory,launch,shot,errors}=await setupSchool(t);
+  await click('待办事项');
+  await click('重复任务');
+  await field('重复任务标题').fill('读一章专业书');
+  await field('重复周期').selectOption('weekly');
+  await field('当日截止').check();
+  await click('添加规则');
+  await page.getByText(/下次计划/).waitFor();
+  await shot('recurring');
+  await click('关闭重复任务');
+  await page.locator('.task-row').getByText('读一章专业书').waitFor();
+  await click('设置');
+  await field('每日自动备份').check({force:true});
+  const file=join(directory,'automatic-backups','Personal-Workspace-'+today+'.pwsbackup');
+  await page.getByText(/automatic-backups.*pwsbackup/).waitFor();
+  assert.ok(fs.statSync(file).size>4096);
+  await app.close();
+  const next=(await launch()).page;
+  await click('待办事项');
+  await next.locator('.task-row').getByText('读一章专业书').waitFor();
+  assert.equal(await next.locator('.task-row').count(),1);
+  await click('重复任务');
+  await click('停止 读一章专业书');
+  await click('确认停止');
+  await next.getByText('还没有重复规则').waitFor();
+  await click('关闭重复任务');
+  await click('设置');
+  assert.ok(await field('每日自动备份').isChecked());
+  await field('每日自动备份').uncheck({force:true});
+  assert.deepEqual(errors,[]);
+});
+
+test('命令面板与快捷记录保留当前笔记，热键注册、冲突提示、注销和收集箱', async t=>{
+  const {app,page,click,field,errors,shot}=await setupSchool(t);
+  await click('搜索工作区');
+  await field('搜索关键词').fill('>新建笔记');
+  await page.getByRole('button',{name:'新建笔记',exact:true}).waitFor();
+  await page.keyboard.press('Enter');
+  await field('笔记标题').fill('课堂笔记');
+  await field('Markdown 正文').fill('不能丢的草稿');
+  await click('快速记录');
+  await field('记录内容').fill('去图书馆');
+  await field('记录内容').press('Enter');
+  assert.equal(await field('Markdown 正文').inputValue(),'不能丢的草稿');
+  await click('设置');
+  const key='CommandOrControl+Shift+Space';
+  await app.evaluate(({globalShortcut})=>{
+    const register=globalShortcut.register.bind(globalShortcut);
+    let first=true;
+    globalShortcut.register=(k,callback)=>{
+      if(first){ first=false; return false; }
+      globalThis.capture=callback;
+      return register(k,callback);
+    };
+  });
+  const toggle=field('全局快捷记录');
+  assert.equal(await toggle.isChecked(),false);
+  await toggle.check({force:true}).catch(()=>{});
+  await page.getByText(/快捷键已被占用/).first().waitFor();
+  await page.waitForFunction(()=>!document.querySelector('[aria-label="全局快捷记录"]').checked);
+  await toggle.check({force:true});
+  await page.waitForFunction(()=>document.querySelector('.app-shell').getAttribute('aria-busy')==='false');
+  assert.ok(await app.evaluate(({globalShortcut},k)=>globalShortcut.isRegistered(k),key));
+  await shot('settings');
+  await app.evaluate(()=>globalThis.capture());
+  await field('记录内容').fill('收集新的想法');
+  await click('加入收集箱');
+  await toggle.uncheck({force:true});
+  await page.waitForFunction(()=>document.querySelector('.app-shell').getAttribute('aria-busy')==='false');
+  assert.equal(await app.evaluate(({globalShortcut},k)=>globalShortcut.isRegistered(k),key),false);
+  await page.keyboard.press('Control+k');
+  await field('搜索关键词').fill('>打开收集箱');
+  await page.getByRole('button',{name:'打开收集箱',exact:true}).waitFor();
+  await page.keyboard.press('Enter');
+  await page.locator('.task-row').getByText('收集新的想法').waitFor();
+  await page.locator('.task-row').getByText('去图书馆').waitFor();
+  assert.deepEqual(errors,[]);
+});
+
+test('小窗口导航和搜索入口在长页面固定，任务跨页定位后仍可直接切页', async t=>{
+  const {page,click,today,field}=await setupSchool(t);
+  await seedStudy(page,today);
+  await page.setViewportSize({width:1024,height:640});
+  await click('待办事项');
+  await page.locator('.task-row').first().waitFor();
+  await page.locator('.task-row').last().scrollIntoViewIfNeeded();
+  const layout=await page.evaluate(()=>({
+    toolbar:document.querySelector('.topbar').getBoundingClientRect().top,
+    settings:document.querySelector('.sidebar-bottom').getBoundingClientRect().bottom,
+    width:document.querySelector('.content').scrollWidth-document.querySelector('.content').clientWidth,
+  }));
+  assert.equal(layout.toolbar,0);
+  assert.ok(layout.settings<=640);
+  assert.equal(layout.width,0);
+  await click('收起侧栏');
+  await click('设置');
+  await field('每日自动备份').waitFor();
+  assert.ok(await page.locator('.sidebar').evaluate(el=>el.getBoundingClientRect().height<=640));
+});
+
+test('搜索跳转先保护草稿，已删除的结果不能带到别的笔记',async t=>{
+  const {page,click,field,errors,today}=await setupSchool(t);
+  await seedStudy(page,today);
+  await click('笔记');
+  await click('新建笔记');
+  await field('笔记标题').fill('草稿');
+  await page.getByText('已自动保存',{exact:true}).waitFor();
+  await page.evaluate(async()=>{
+    const session=(await window.workspace.request('settings')).value.session;
+    const note=(await window.workspace.request('note',2,session)).value;
+    const res=await window.workspace.request('saveNote',{...note,body:'其他修订'},session);
+    if(!res.ok) throw Error(res.message);
+  });
+  await field('Markdown 正文').fill('不能覆盖的临时内容');
+  await click('搜索工作区');
+  await field('搜索关键词').fill('网络作业');
+  await page.locator('.search-hit').click();
+  await page.getByText(/笔记已更新或删除/).waitFor();
+  assert.equal(await field('Markdown 正文').inputValue(),'不能覆盖的临时内容');
+  await click('放弃修改');
+  await click('确认放弃');
+  await page.locator('.note-item').filter({hasText:'草稿'}).click();
+  await field('Markdown 正文').waitFor();
+  await click('课表');
+  await click('搜索工作区');
+  await field('搜索关键词').fill('网络协议');
+  await page.locator('.search-hit').waitFor();
+  await page.evaluate(async()=>{
+    const session=(await window.workspace.request('settings')).value.session;
+    const res=await window.workspace.request('deleteNote',{id:1,revision:1},session);
+    if(!res.ok) throw Error(res.message);
+  });
+  await page.locator('.search-hit').click();
+  await page.getByText(/已不存在/).first().waitFor();
+  assert.equal(await page.locator('.breadcrumb strong').innerText(),'课表');
+  assert.equal(await field('Markdown 正文').count(),0);
+  assert.deepEqual(errors,[]);
+});
