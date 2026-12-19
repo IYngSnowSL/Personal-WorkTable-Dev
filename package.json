@@ -2,7 +2,7 @@
   "name": "personal-workspace",
   "productName": "Personal Workspace",
   "description": "离线的 Windows 个人工作台",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "author": "Personal Workspace",
   "license": "MIT",
   "private": true,

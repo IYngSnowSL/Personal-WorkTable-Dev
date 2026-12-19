@@ -78,12 +78,21 @@ export function calendarDays(first: string, length: number, events: CalendarEven
     day: addDays(first, i), tasks: [] as Task[], events: [] as CalendarEvent[],
   }));
   const byDay = new Map(grid.map(({ day }, i) => [day, i]));
-  for (const task of tasks) {
-    if (!task.dueDate || task.status === 'cancelled') continue;
-    const i = byDay.get(task.dueDate);
-    if (i !== undefined) grid[i].tasks.push(task);
-  }
   const low = grid[0].day, high = grid[grid.length - 1].day;
+  for (const task of tasks) {
+    const start = task.planDate ?? task.dueDate, end = task.dueDate ?? task.planDate;
+    if (!start || !end || task.status === 'cancelled') continue;
+    if (start > end) {
+      // A late plan and its earlier deadline are independent markers.
+      for (const day of [start, end]) {
+        const i = byDay.get(day);
+        if (i !== undefined) grid[i].tasks.push(task);
+      }
+    } else if (start <= high && end >= low) {
+      const last = byDay.get(end > high ? high : end)!;
+      for (let i = byDay.get(start < low ? low : start)!; i <= last; i++) grid[i].tasks.push(task);
+    }
+  }
   const from = +dayDate(low), until = +dayDate(addDays(high, 1));
   for (const event of events) {
     if (event.allDay ? event.startDate > high || event.endDate < low

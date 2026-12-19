@@ -1,0 +1,181 @@
+Personal Workspace 0.8.0 | Windows x64 | Node v26.13.0 | Electron 45.7.0
+Release qualification · 2026-12-20 (UTC+8) · isolated test profiles
+
+TYPECHECK
+
+> personal-workspace@0.8.0 typecheck
+> tsc -p tsconfig.electron.json --noEmit && vue-tsc -p tsconfig.renderer.json --noEmit
+
+UNIT
+
+> personal-workspace@0.8.0 test
+> npm run build:main && node --test tests/workspace.test.cjs tests/update.test.cjs
+
+
+> personal-workspace@0.8.0 build:main
+> tsc -p tsconfig.electron.json
+
+✔ 版本逐段比较，排除预发布、老版本、非法标签及路径 (0.6777ms)
+✔ 只按固定源获取完整正式版，确认的版本才能安装，保护备份先于启动 (35.9396ms)
+✔ 拒绝伪签名、篡改清单、重复安装条目及错误的发布密钥 (4.0062ms)
+✔ 没有新版、预发布、缺少签名及网络失败均不能安装 (16.9149ms)
+✔ 取消、下载损坏或截断、备份失败、隔离运行均不启动安装程序并清理文件 (40.0936ms)
+✔ 升级保护副本可读取，重新打开后保留目录、偏好、自动备份与任务 (69.955ms)
+✔ 月历一次归类截止日和可见日程，含跨年、越界与午夜结束 (3.0398ms)
+✔ 月历按计划至截止显示待办，单日和倒置日期不虚构周期 (0.3681ms)
+✔ 本周日程从周一到周日，跨年按日期合并日程与当周实际课次 (1.7986ms)
+✔ 长列表只返回当前页，筛选后自动回到有效页码 (0.8041ms)
+✔ 教学周从周一开始，单双周按学期编号，多时段冲突按实际日期判断 (1.2158ms)
+✔ 按实际周选取作息，分段周次去重、单双周过滤，手调时间保持原值 (8.1423ms)
+✔ 待录时段独立对比，区分精确重复、手调、跨学期冲突和相接边界 (0.525ms)
+✔ 课表写入、修改、删除和恢复均按学期校验，拒绝不存在的单双周和损坏时间 (122.725ms)
+✔ 作息和同课时段原子保存，时段可拆组、整课改名，拒绝过期预览和缺节，备份可恢复 (138.0602ms)
+✔ 粘贴 Excel 周表保留空列、引号内换行、一格多课、分段和未定周次 (3.0567ms)
+✔ 同一格单双周分别指定范围或节次不连续时不补齐，整行表头不丢掉原始内容 (0.6112ms)
+✔ 笔记目录、中文正文搜索、保留 Markdown 空白、版本冲突和备份恢复 (120.3245ms)
+✔ 计划、截止、错过、逾期与未安排各自独立，重启后仍保存 (34.3277ms)
+✔ 旧工作区升级前生成可读的 v1 副本，升级后保留待办且不反复迁移 (105.8584ms)
+✔ v2 旧库和保护副本按原结构读取，升级后同名不同组且手动时间、笔记修订号不变 (96.4029ms)
+✔ 全天日程包含结束日，有时刻的日程在午夜边界只投影一天 (27.1621ms)
+✔ 完成任务取消待发提醒，重新打开不重新激活，删除保留提醒历史 (52.0953ms)
+✔ 启动补发恰好 72 小时的提醒，旧提醒留档，已发送和发送中重启后不重发 (80.5802ms)
+✔ 备份恢复到新目录和替换均可用，替换保留保护副本 (115.3252ms)
+✔ 损坏备份和替换中途错误均保留当前数据，拒绝非空恢复目录 (92.8236ms)
+✔ 助手读、增、改独立授权，整批在数据校验失败后回滚 (22.6562ms)
+✔ 工作区、备份和恢复路径不能落在可被卸载的程序目录 (37.7238ms)
+✔ 拒绝业务数据损坏、缺表及多出触发器的同版本文件，当前工作区不变 (122.259ms)
+✔ 重新启动也拒绝把安装目录里的数据当作工作区 (14.301ms)
+✔ 唤醒时按原时间逐条补发，取消的任务不再提醒 (61.4533ms)
+✔ 替换已经落盘但首次重开失败时，从保护快照恢复原内容 (92.3596ms)
+✔ 助手混合批次遇到未授权的修改时，连同先前新增的日程一起回滚 (20.5275ms)
+✔ 每日心得按本地日期保存 Markdown，校验版本，跨年回顾只返回范围内的摘要 (29.9813ms)
+✔ 灵感独立保存，转为待办时仅成功提交一次并保留可选提醒 (35.2181ms)
+✔ 灵感转为独立提醒后可恢复，再转为待办沿用原提醒、完成与撤销规则 (97.6504ms)
+✔ 独立提醒发送中拒绝转换，历史转待办保留已读、原题和时间且不重发 (39.9397ms)
+✔ 就地改期只改计划日，保留截止日、提醒和独立日程 (29.8672ms)
+✔ 撤销完成只恢复当次取消且未来的提醒，拒绝重复、过期、跨会话和被修改的撤销 (114.6869ms)
+✔ 项目归属唯一，进度随任务变化，解除和删除项目均保留资料 (80.676ms)
+✔ 工作区分组检索中文正文、四类同号、重复标题、第 51 条及有效教学周 (227.3112ms)
+✔ 统计按截止日计算完成率，按实际完成日计入趋势，取消与零分母单独处理 (0.444ms)
+✔ 重复任务从起始日推算月末，回拨、删除单次和恢复备份都不重复生成 (114.0912ms)
+✔ 每日自动备份按工作区启用，同一天不覆盖，重新启动保留开关且能恢复 (117.0354ms)
+✔ 模式 3 至 6 可升级到模式 7，保留心得、项目、待发提醒和旧备份 (453.5246ms)
+✔ 重复生成中断时回滚整批和进度，恢复后只补一次 (21.2167ms)
+ℹ tests 46
+ℹ suites 0
+ℹ pass 46
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2882.1074
+
+CREATE 0.7.0
+
+(node:47164) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+✔ Windows 安装升级后重新打开同一份工作区 (5869.8506ms)
+ℹ 0.7.0 已在默认沙箱下读取测试待办。
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6247.4425
+
+UPGRADE 0.7.0 TO 0.8.0
+
+(node:55056) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+✔ Windows 安装升级后重新打开同一份工作区 (2638.281ms)
+ℹ 升级保留工作区、待办、项目、课程、笔记修订、启动偏好、自动备份、主题、动效和侧栏设置。
+ℹ 已校验 0.7.0 的模式 6 保护副本和升级后的模式 7 工作区。
+ℹ 0.8.0 已在默认沙箱下读取测试待办。
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3070.6975
+
+DESKTOP 0.8.0 EXTRACTED FROM THE SIGNED INSTALLER
+
+> personal-workspace@0.8.0 test:desktop
+> node --require ./scripts/electron-dev.cjs --test --test-concurrency=1 tests/desktop.test.cjs tests/study.test.cjs
+
+(node:65480) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+✔ 桌面端在隔离工作区完成任务、月历、托盘与两种恢复 (10160.1253ms)
+ℹ 启动参数进入托盘，模拟再次启动后可打开首页。
+(node:65132) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+✔ 开机自启动偏好跨重启保留，只有点击检查更新才联网，离线可重试 (10507.1847ms)
+✔ 本周日程支持按日新建、编辑、打开课次和在月历查看余项 (2897.0456ms)
+✔ 快速记录可选灵感，转独立提醒再转为待办，月历与提醒中心同步 (3350.4157ms)
+✔ 恢复同路径后灵感与独立提醒可用，旧页面转换和删除请求失效 (2916.101ms)
+✔ 重叠周期按天统计，月历详情可分页打开其余待办 (8323.2652ms)
+✔ 月历周期条跨周延续，从中间日编辑同一待办并即时更新 (3096.035ms)
+✔ 离线课表、首页、月历、笔记和工作区恢复 (6887.1815ms)
+✔ 按节次手填多时段、改教室、整课改名和作息联动 (7844.8871ms)
+✔ 离线粘贴、核对、原子重试、归组与去重，取消和还原不泄漏旧草稿 (3419.0181ms)
+ℹ 7 列 × 12 节，50 个候选时段解析及布局 12.5 ms
+✔ 心得切换日期前保存并按周期回顾，当日显示关联事项 (3156.4465ms)
+✔ 长笔记切页续写、折叠侧栏和切换工作区的定位隔离 (3956.1859ms)
+✔ 待办行改期、过滤后连续完成两项并分别撤销 (7689.0036ms)
+✔ 项目关联与解除、顶部跨模块搜索和精确跳转 (4127.92ms)
+✔ 统计区间与每日趋势可核对，窄窗口和深色下可读 (2833.7196ms)
+✔ 重复规则和每日备份可从界面启停，重启后不重复生成 (8527.3985ms)
+✔ 托盘没有窗口时首次快捷记录可选择灵感，模拟通知消息定位独立提醒 (3852.6098ms)
+✔ 命令面板与快捷记录保留当前笔记，热键注册、冲突提示、注销和收集箱 (3237.1618ms)
+✔ 小窗口导航和搜索入口在长页面固定，任务跨页定位后仍可直接切页 (3020.9123ms)
+✔ 搜索跳转先保护草稿，已删除的结果不能带到别的笔记 (5524.4661ms)
+ℹ tests 20
+ℹ suites 0
+ℹ pass 20
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 106483.6102
+
+PERFORMANCE
+
+(node:32712) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+✔ 大样本首屏、翻页和跨页筛选 (6429.0868ms)
+ℹ 版本 0.8.0
+ℹ 待办事项 首屏 15.1 ms，动效结束 162.2 ms
+ℹ 提醒 首屏 7.3 ms，动效结束 154.7 ms
+ℹ 月历 首屏 5.4 ms，动效结束 151.2 ms
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7578.6899
+
+VERIFY UPDATE FROM 0.7.0
+
+升级演练通过，已使用真实签名清单、安装包与独立工作区，安装程序启动步骤使用模拟回调。
+
+SIGNING AND PACKAGING
+
+npm run dist:signed (Windows x64, SHA-256, NSIS) passed.
+Personal-Workspace-Setup-0.8.0-x64.exe  CD021ABFA5091B058814B1CC3EFB16ED8A3B1CA6426B17689B9C163C5FDF1D9F
+Personal Workspace.exe  4136E605063ADD7A372EE39B58ED135D8747807179772608D19956CAC28C1D03
+resources/app.asar  2F9EF224D56A86CF38C705B25A9054990755A0EF2CB687B4F9CEC5912ECD3A74
+All 78 files in the extracted payload match the build directory by SHA-256.
+7-Zip reports trailing data after the embedded archive. All files extracted successfully.
+LIEF 0.16.4 verify_signature() returned OK for the installer and the main executable.
+LIEF also emits a relocation warning for both packaged versions of Personal Workspace.exe.
+The .reloc section matches Electron 45.7.0 byte for byte in both versions. All block sizes checked.
+Both signatures carry a DigiCert timestamp. Windows reports an untrusted root for the project self-signed certificate.
+OpenSSH and the application updater verified SHA256SUMS.txt. The installer launch was simulated.
+The desktop tests used isolated Windows profiles with the default Electron sandbox.
+Windows login, physical sleep, system banner clicks and in-place installation were not exercised.

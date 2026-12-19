@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import type {
-  CalendarEvent, EntityRef, Reminder, ReminderStatus, Snapshot, Task, TaskStatus,
+  CalendarEvent, EntityRef, Idea, Reminder, ReminderStatus, WorkspaceData, Task, TaskStatus,
 } from '../shared/model';
 import { transaction } from './database';
 import * as check from './validation';
@@ -28,6 +28,10 @@ function toTask(row: Row): Task {
   };
 }
 
+function toIdea(row: Row): Idea {
+  return { id:Number(row.id), title:String(row.title), details:String(row.details) };
+}
+
 function toEvent(row: Row): CalendarEvent {
   const base = { id: Number(row.id), title: String(row.title), details: String(row.details), taskId: row.task_id as number | null };
   if (row.all_day === 1) return { ...base, allDay: true, startDate: String(row.start_date), endDate: String(row.end_date) };
@@ -40,6 +44,7 @@ function toReminder(row: Row): Reminder {
   if (row.event_id !== null) entity = { kind: 'event', id: Number(row.event_id) };
   return {
     id: Number(row.id), title: String(row.title), entity, fireAt: Number(row.fire_at),
+    ...(typeof row.standalone_details==='string' && {standaloneDetails:row.standalone_details}),
     status: row.status as ReminderStatus, recovered: row.recovered === 1, readAt: row.read_at as number | null,
   };
 }
@@ -72,8 +77,9 @@ export class WorkspaceService {
 
   atomic<T>(run: () => T): T { return transaction(this.db, run); }
 
-  snapshot(): Snapshot {
+  snapshot(): WorkspaceData {
     return {
+      ideas: this.db.prepare('SELECT * FROM ideas ORDER BY id DESC').all().map(toIdea),
       tasks: this.db.prepare('SELECT * FROM tasks ORDER BY id DESC').all().map(toTask),
       events: this.db.prepare('SELECT * FROM events ORDER BY COALESCE(start_date, starts_at), id').all().map(toEvent),
       reminders: this.db.prepare('SELECT * FROM reminders ORDER BY fire_at DESC, id DESC').all().map(toReminder),
@@ -90,6 +96,61 @@ export class WorkspaceService {
     const row = this.db.prepare('SELECT * FROM events WHERE id=?').get(id);
     if (!row) throw new check.InputError('这项日程已经不存在。');
     return toEvent(row);
+  }
+
+  saveIdea(input: unknown): Idea {
+    const row=check.record(input);
+    const id=check.nullableId(row.id);
+    const title=check.text(row.title,200,'灵感标题',true);
+    const details=check.text(row.details,12000,'备注');
+    const saved=id===null
+      ? this.db.prepare('INSERT INTO ideas(title,details) VALUES(?,?) RETURNING *').get(title,details)
+      : this.db.prepare('UPDATE ideas SET title=?,details=? WHERE id=? RETURNING *').get(title,details,id);
+    if (!saved) throw new check.InputError('这条灵感已转换或不存在。');
+    return toIdea(saved);
+  }
+
+  deleteIdea(id: unknown) {
+    if (!this.db.prepare('DELETE FROM ideas WHERE id=?').run(check.id(id)).changes) {
+      throw new check.InputError('这条灵感已转换或不存在。');
+    }
+  }
+
+  saveTask(input: unknown): Task {
+    const row=check.record(input);
+    return this.atomic(()=>{
+      const task=this.writeTask(row.id,row.task);
+      if (row.source !== undefined) {
+        const source=check.record(row.source);
+        if (row.id!==null) throw new check.InputError('仅可转换为新待办。');
+        if (source.kind==='idea') this.deleteIdea(source.id);
+        else if (source.kind==='reminder') {
+          if (row.reminderAt!==null || task.status==='done' || task.status==='cancelled') {
+            throw new check.InputError('请保留原提醒并选择未完成的待办状态。');
+          }
+          const changed=this.db.prepare(`UPDATE reminders SET task_id=?, standalone_details=NULL,
+            title=CASE WHEN status='pending' THEN ? ELSE title END
+            WHERE id=? AND standalone_details IS NOT NULL AND status<>'sending'`)
+            .run(task.id,task.title,check.id(source.id)).changes;
+          if (!changed) throw new check.InputError('独立提醒正在发送、已转换或不存在。');
+        } else throw new check.InputError('转换来源无效。');
+      }
+      if (row.reminderAt!==null) this.writeReminder({kind:'task',id:task.id},row.reminderAt);
+      return task;
+    });
+  }
+
+  saveStandalone(input: unknown): Reminder {
+    const row=check.record(input);
+    const title=check.text(row.title,200,'提醒标题',true);
+    const details=check.text(row.details,12000,'备注');
+    const fireAt=check.timestamp(row.fireAt);
+    return this.atomic(()=>{
+      if (row.ideaId!==null) this.deleteIdea(row.ideaId);
+      const saved=this.db.prepare('INSERT INTO reminders(title,standalone_details,fire_at) VALUES(?,?,?) RETURNING *')
+        .get(title,details,fireAt);
+      return toReminder(saved!);
+    });
   }
 
   writeTask(rawId: unknown, input: unknown): Task {

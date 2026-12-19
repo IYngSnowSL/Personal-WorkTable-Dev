@@ -156,6 +156,176 @@ test('本周日程支持按日新建、编辑、打开课次和在月历查看�
   assert.deepEqual(errors, []);
 });
 
+test('快速记录可选灵感，转独立提醒再转为待办，月历与提醒中心同步', async t=>{
+  const {page,click,field,today,shot,errors}=await setupSchool(t);
+  await click('快速记录');
+  const modal=page.getByRole('dialog',{name:'快速记录'});
+  const kind=name=>modal.getByRole('button',{name,exact:true});
+  assert.equal(await kind('灵感').count(),1);
+  assert.equal(await kind('待办').getAttribute('aria-pressed'),'true');
+  await kind('灵感').click();
+  await field('记录内容').fill('研究一条骑行路线');
+  await click('加入收集箱');
+  await click('收集箱');
+  await page.locator('.idea-row').waitFor();
+  await click('快速记录');
+  assert.equal(await kind('待办').getAttribute('aria-pressed'),'true');
+  await page.keyboard.press('Escape');
+  await click('研究一条骑行路线');
+  await field('备注').fill('沿江，避开主干道');
+  await click('保存');
+  await page.getByText('沿江，避开主干道',{exact:true}).waitFor();
+  await field('快速收集灵感').fill('看新一期杂志');
+  await click('收集');
+  await page.getByText('看新一期杂志',{exact:true}).waitFor();
+  await shot('ideas');
+  const row=page.locator('.idea-row').filter({hasText:'骑行路线'});
+  await row.getByRole('button',{name:'转为待办'}).click();
+  assert.equal(await field('备注').inputValue(),'沿江，避开主干道');
+  await click('取消');
+  await row.getByRole('button',{name:'转为提醒'}).click();
+  const time=addDays(today,3)+'T09:30';
+  await field('提醒时间').fill(time);
+  await click('保存');
+  const rem=page.locator('.reminder-row').filter({hasText:'骑行路线'});
+  await rem.waitFor();
+  assert.match(await rem.innerText(),/独立提醒/);
+  await rem.getByRole('button',{name:'转为待办'}).click();
+  assert.equal(await field('备注').inputValue(),'沿江，避开主干道');
+  await field('标题').fill('规划周末骑行路线');
+  await field('计划日').fill(today);
+  await field('截止日期').fill(addDays(today,3));
+  await click('保存');
+  await page.locator('.task-row').filter({hasText:'规划周末骑行路线'}).waitFor();
+  await click('月历');
+  await page.locator('.calendar-entry').filter({hasText:'规划周末骑行路线'}).waitFor();
+  await click('打开提醒中心');
+  assert.equal(await page.locator('.reminder-row').count(),1);
+  await rem.getByRole('button',{name:'打开事项'}).click();
+  assert.equal(await field('标题').inputValue(),'规划周末骑行路线');
+  await click('取消');
+  await click('收集箱');
+  await click('灵感');
+  assert.equal(await page.locator('.idea-row').count(),1);
+  await click('转为待办');
+  await click('保存');
+  await page.locator('.task-row').filter({hasText:'看新一期杂志'}).waitFor();
+  await click('打开提醒中心');
+  await click('新建提醒');
+  await field('关联事项').selectOption({label:'独立提醒'});
+  await field('标题').fill('喝水');
+  await click('保存');
+  await page.locator('.reminder-row').filter({hasText:'喝水'}).waitFor();
+  assert.deepEqual(errors,[]);
+});
+
+test('恢复同路径后灵感与独立提醒可用，旧页面转换和删除请求失效', async t=>{
+  const {click,page,field,errors}=await setupSchool(t);
+  const before=await page.evaluate(async()=>{
+    const {session}=(await window.workspace.request('settings')).value;
+    const idea=await window.workspace.request('saveIdea',{id:null,title:'灵感原稿',details:'原始内容'},session);
+    const reminder=await window.workspace.request('saveStandalone',{
+      ideaId:null,title:'下周再看',details:'仍待提醒',fireAt:Date.now()+86400000,
+    },session);
+    return {session,idea:idea.value,reminder:reminder.value};
+  });
+  await click('设置');
+  await click('保存备份');
+  await page.getByText(/备份已保存/).waitFor();
+  await click('收集箱');
+  await click('灵感');
+  await click('灵感原稿');
+  await click('删除');
+  await click('确认删除');
+  await page.locator('.idea-row').waitFor({state:'hidden'});
+  await field('快速收集灵感').fill('不应保留的草稿');
+  await click('设置');
+  await click('替换当前工作区');
+  await page.getByText(/工作区已替换/).waitFor();
+  const after=await page.evaluate(async({session,idea,reminder})=>{
+    const api=window.workspace;
+    const stale=[
+      await api.request('deleteIdea',idea.id,session),
+      await api.request('saveIdea',{...idea,title:'误改'},session),
+      await api.request('saveStandalone',{...reminder,ideaId:idea.id,details:''},session),
+      await api.request('saveTask',{id:null,task:{title:'误转',details:'',priority:'normal',status:'todo',
+        planDate:null,dueDate:null,inbox:false},reminderAt:null,source:{kind:'reminder',id:reminder.id}},session),
+    ];
+    return {accepted:stale.map(r=>r.ok),data:(await api.request('snapshot')).value};
+  },before);
+  assert.deepEqual(after.accepted,[false,false,false,false]);
+  assert.deepEqual(after.data.ideas,[before.idea]);
+  assert.deepEqual(after.data.reminders,[before.reminder]);
+  assert.deepEqual(after.data.tasks,[]);
+  await click('收集箱');
+  await click('灵感');
+  assert.equal(await field('快速收集灵感').inputValue(),'');
+  await page.getByText('灵感原稿',{exact:true}).waitFor();
+  assert.deepEqual(errors,[]);
+});
+
+test('重叠周期按天统计，月历详情可分页打开其余待办', async t=>{
+  const {page,click,today,field}=await setupSchool(t);
+  await page.evaluate(async({planDate,dueDate})=>{
+    const session=(await window.workspace.request('settings')).value.session;
+    for(let i=1;i<=52;i++){
+      const saved=await window.workspace.request('saveTask',{id:null,reminderAt:null,task:{
+        title:'重叠任务'+i,details:'',status:'todo',inbox:false,priority:'normal',planDate,dueDate,
+      }},session);
+      if(!saved.ok) throw new Error(saved.message);
+    }
+  },{planDate:addDays(today,-45),dueDate:addDays(today,45)});
+  await click('设置');
+  await page.setViewportSize({width:1024,height:640});
+  await click('月历');
+  assert.equal(await page.locator('.calendar-entry.due').count(),50);
+  assert.equal(await page.locator('.task-bar').count(),12);
+  assert.equal(await page.locator('.calendar-more').filter({hasText:'+50'}).count(),42);
+  assert.ok(await page.locator('.calendar-detail').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await click('下一页');
+  await page.locator('.calendar-entry').filter({hasText:'重叠任务1'}).click();
+  assert.equal(await field('标题').inputValue(),'重叠任务1');
+  await click('取消');
+  await click(addDays(today,today.endsWith('-01')?1:-1));
+  assert.equal(await page.locator('.calendar-entry.due').count(),50);
+});
+
+test('月历周期条跨周延续，从中间日编辑同一待办并即时更新', async t=>{
+  const {page,click,field,shot,today,errors}=await setupSchool(t);
+  await click('待办事项');
+  const start=monday(today.slice(0,7)+'-15');
+  for(const [title,a,b] of [['准备项目汇报',-2,3],['收集参考资料',0,2],['预约会议室',null,1],['整理反馈',5,null]]){
+    await click('新建待办');
+    await field('标题').fill(title);
+    if(a!==null) await field('计划日').fill(addDays(start,a));
+    if(b!==null) await field('截止日期').fill(addDays(start,b));
+    await click('保存');
+    await page.locator('.task-row').filter({hasText:title}).waitFor();
+  }
+  await click('月历');
+  const bars=page.locator('.task-bar').filter({hasText:'准备项目汇报'});
+  assert.equal(await bars.count(),2);
+  assert.deepEqual(await bars.evaluateAll(els=>els.map(e=>Math.round(e.offsetWidth/e.parentElement.clientWidth*7))),[2,4]);
+  await click(addDays(start,1));
+  const entries=page.locator('.calendar-entry.due');
+  assert.equal(await entries.count(),3);
+  await shot('task-period');
+  await page.setViewportSize({width:1024,height:640});
+  await click('切换深色');
+  await page.waitForTimeout(250);
+  assert.ok(await page.locator('.calendar-layout').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await shot('task-period-compact');
+  assert.ok(await page.locator('.calendar-detail h2').evaluate(el=>el.clientHeight<32),'日期标题应保持在一行');
+  await entries.filter({hasText:'准备项目汇报'}).click();
+  assert.equal(await field('计划日').inputValue(),addDays(start,-2));
+  await field('截止日期').fill(start);
+  await click('保存');
+  await entries.filter({hasText:'准备项目汇报'}).waitFor({state:'hidden'});
+  await click(addDays(start,5));
+  assert.match(await entries.innerText(),/整理反馈[\s\S]*计划日/);
+  assert.deepEqual(errors,[]);
+});
+
 test('离线课表、首页、月历、笔记和工作区恢复', { timeout: 120000 }, async t => {
   const {button,click,field,shot,page:initialPage,app:initialApp,launch:restart,errors,today,exported} = await setupSchool(t);
   let page = initialPage, app = initialApp;
@@ -724,6 +894,40 @@ test('重复规则和每日备份可从界面启停，重启后不重复生成',
   assert.ok(await field('每日自动备份').isChecked());
   await field('每日自动备份').uncheck({force:true});
   assert.deepEqual(errors,[]);
+});
+
+test('托盘没有窗口时首次快捷记录可选择灵感，模拟通知消息定位独立提醒', async t=>{
+  const {app,page}=await setupSchool(t);
+  await app.evaluate(({globalShortcut})=>{
+    globalShortcut.isRegistered=()=>false;
+    globalShortcut.register=(_key,fn)=>{globalThis.capture=fn;return true};
+  });
+  const enabled=await page.evaluate(async()=>window.workspace.request('hotkey',true,(await window.workspace.request('settings')).value.session));
+  assert.equal(enabled.ok,true);
+  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].destroy());
+  const next=app.waitForEvent('window',{timeout:8500});
+  await app.evaluate(()=>globalThis.capture());
+  const opened=await next;
+  opened.setDefaultTimeout(6000);
+  await opened.locator('.week-days').waitFor();
+  await opened.getByLabel('记录内容').waitFor({timeout:2000});
+  await opened.getByRole('button',{name:'灵感',exact:true}).click();
+  await opened.getByLabel('记录内容').fill('托盘新灵感');
+  await opened.getByLabel('记录内容').press('Enter');
+  await opened.getByLabel('记录内容').waitFor({state:'hidden'});
+  const result=await opened.evaluate(async()=>{
+    const {session}=(await window.workspace.request('settings')).value;
+    const {ideas}=(await window.workspace.request('snapshot',undefined,session)).value;
+    return window.workspace.request('saveStandalone',{title:ideas[0].title,details:'记录',ideaId:ideas[0].id,fireAt:Date.now()+3600000},session);
+  });
+  assert.ok(result.ok);
+  await app.evaluate(({BrowserWindow},id)=>{
+    BrowserWindow.getAllWindows()[0].webContents.send('workspace.open-entity',{kind:'reminder',id});
+  },result.value.id);
+  const row=opened.locator('.reminder-row');
+  await row.waitFor();
+  assert.match(await row.innerText(),/托盘新灵感/);
+  await opened.locator('.reminder-row:focus').waitFor();
 });
 
 test('命令面板与快捷记录保留当前笔记，热键注册、冲突提示、注销和收集箱', async t=>{

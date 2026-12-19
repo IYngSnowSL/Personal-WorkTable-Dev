@@ -145,6 +145,13 @@ const migrations = [
     ) STRICT;
     CREATE INDEX repeat_next ON repeat_rules(next);
   `,
+  `
+    CREATE TABLE ideas (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, details TEXT NOT NULL
+    ) STRICT;
+    ALTER TABLE reminders ADD COLUMN standalone_details TEXT
+      CHECK (standalone_details IS NULL OR (task_id IS NULL AND event_id IS NULL));
+  `,
 ];
 
 export function transaction<T>(db: DatabaseSync, run: () => T): T {
@@ -219,7 +226,9 @@ function validateExisting(db: DatabaseSync): number {
     check.text(row.title, 200, '提醒标题', true);
     check.timestamp(row.fire_at);
     if (row.read_at !== null) check.timestamp(row.read_at);
-    if (row.status === 'pending' && row.event_id === null && row.task_status !== 'todo' && row.task_status !== 'doing') {
+    const standalone = version>=7 && row.standalone_details!==null;
+    if (standalone) check.text(row.standalone_details,12000,'备注');
+    if (!standalone && row.status === 'pending' && row.event_id === null && row.task_status !== 'todo' && row.task_status !== 'doing') {
       throw new InputError('待发送提醒缺少有效的关联事项。');
     }
   }
@@ -229,6 +238,13 @@ function validateExisting(db: DatabaseSync): number {
   }
   if (version >= 5) validateProjects(db);
   if (version >= 6) validateRules(db);
+  if (version >= 7) {
+    for (const row of db.prepare('SELECT * FROM ideas').iterate()) {
+      check.id(row.id);
+      check.text(row.title,200,'灵感标题',true);
+      check.text(row.details,12000,'备注');
+    }
+  }
   return version;
 }
 

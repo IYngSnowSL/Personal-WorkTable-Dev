@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { installerName, ReleaseUpdater } from './updater';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { EntityRef, Reminder, Requests, Result } from '../shared/model';
+import type { OpenTarget, Reminder, Requests, Result } from '../shared/model';
 import { localDay } from '../shared/dates';
 import { Workspaces } from './workspaces';
 import { Scheduler } from './scheduler';
@@ -27,7 +27,8 @@ let tray: Tray | null = null;
 let quitting = false;
 let notePending = false;
 let quitAfterSave = false;
-let pendingEntity: EntityRef | null = null;
+let rendererReady = false;
+let pendingOpen: {session:string; target:OpenTarget|'capture'} | null = null;
 let dialogOpen = false;
 let loginIssue: string | null = null;
 
@@ -99,6 +100,7 @@ function openWindow(show: boolean): BrowserWindow {
     },
   });
   window = panel;
+  rendererReady = false;
   panel.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   panel.webContents.on('will-navigate', (event) => event.preventDefault());
   panel.webContents.on('will-attach-webview', (event) => event.preventDefault());
@@ -112,16 +114,19 @@ function openWindow(show: boolean): BrowserWindow {
     panel.hide();
   });
   panel.on('closed', () => { if (window === panel) window = null; });
-  panel.webContents.on('did-finish-load', flushEntity);
+  panel.webContents.on('did-start-loading', () => { rendererReady=false; });
   if (show) panel.once('ready-to-show', () => panel.show());
   void panel.loadFile(renderer).catch(report);
   return panel;
 }
 
-function flushEntity(): void {
-  if (!pendingEntity || !window || window.webContents.isLoadingMainFrame()) return;
-  window.webContents.send('workspace.open-entity', pendingEntity);
-  pendingEntity = null;
+function flushOpen(): void {
+  if (!pendingOpen || !window || !rendererReady) return;
+  const {target,session} = pendingOpen;
+  pendingOpen = null;
+  if (workspaces.available()?.session!==session) return;
+  if (target==='capture') window.webContents.send('workspace.capture');
+  else window.webContents.send('workspace.open-entity',target);
 }
 
 function deliver(reminder: Reminder, service: WorkspaceService): void {
@@ -158,11 +163,11 @@ function deliver(reminder: Reminder, service: WorkspaceService): void {
     if (workspaces.isCurrent(service)) {
       mark('sent');
       try { service.markRead(reminder.id, true); } catch (error) { report(error); }
-      pendingEntity = reminder.entity;
+      pendingOpen = {session:service.session,target:reminder.entity ?? {kind:'reminder',id:reminder.id}};
       changed();
     }
     openWindow(true);
-    flushEntity();
+    flushOpen();
   });
   try {
     notification.show();
@@ -202,9 +207,11 @@ let hotkeyIssue:string|null = null;
 function registerCapture() {
   if (globalShortcut.isRegistered(accelerator)) return true;
   return globalShortcut.register(accelerator,()=>{
-    if (updating || !workspaces.available() || dialogOpen) return;
-    const panel = openWindow(true);
-    if (!panel.webContents.isLoadingMainFrame()) panel.webContents.send('workspace.capture');
+    const workspace=workspaces.available();
+    if (updating || !workspace || dialogOpen) return;
+    pendingOpen={session:workspace.session,target:'capture'};
+    openWindow(true);
+    flushOpen();
   });
 }
 const keyConflict = '快捷键已被占用，请释放 Ctrl+Shift+Space 后重试。';
@@ -245,6 +252,7 @@ async function useDialog<T>(run: (parent: BrowserWindow) => Promise<T>): Promise
 function registerIpc(): void {
   type HandlerMap = { [K in keyof Requests]: (input: unknown) => Requests[K]['output'] | Promise<Requests[K]['output']> };
   const handlers: HandlerMap = {
+    windowReady: () => { rendererReady=true; flushOpen(); },
     updateInfo: () => updater.info(),
     checkUpdate: () => updater.check(),
     cancelUpdate: () => updater.cancel(),
@@ -355,15 +363,9 @@ function registerIpc(): void {
     saveCourses: input => workspaces.service().school.saveCourses(input),
     deleteTerm: input => workspaces.service().school.deleteTerm(input),
     deleteCourse: input => workspaces.service().school.deleteCourse(input),
-    saveTask: (input) => {
-      const row = check.record(input);
-      const service = workspaces.service();
-      return service.atomic(() => {
-        const task = service.writeTask(row.id, row.task);
-        if (row.reminderAt !== null) service.writeReminder({ kind: 'task', id: task.id }, row.reminderAt);
-        return task;
-      });
-    },
+    saveIdea: input => workspaces.service().saveIdea(input),
+    deleteIdea: input => workspaces.service().deleteIdea(input),
+    saveTask: input => workspaces.service().saveTask(input),
     planTask: input => workspaces.service().planTask(input),
     completeTask: input => workspaces.service().completeTask(input),
     undoTask: input => workspaces.service().undoTask(input),
@@ -382,6 +384,7 @@ function registerIpc(): void {
       });
     },
     deleteEvent: (input) => workspaces.service().deleteEvent(input),
+    saveStandalone: input => workspaces.service().saveStandalone(input),
     saveReminder: (input) => {
       const row = check.record(input);
       return workspaces.service().writeReminder(row.entity, row.fireAt);
@@ -438,6 +441,7 @@ function registerIpc(): void {
     'exportNote', 'noteState', 'journal', 'saveJournal', 'review', 'completeTask', 'undoTask',
     'notes', 'note', 'saveNote', 'deleteNote', 'saveFolder', 'deleteFolder',
     'saveTerm', 'saveCourse', 'saveCourses', 'saveSchedule', 'pasteTable', 'deleteTerm', 'deleteCourse',
+    'saveIdea', 'deleteIdea', 'saveStandalone',
     'saveTask', 'statusTask', 'planTask', 'deleteTask', 'saveEvent', 'deleteEvent', 'saveReminder', 'cancelReminder', 'readReminder',
   ]);
   ipcMain.handle('workspace.request', async (event, key: unknown, input: unknown, session: unknown): Promise<Result<unknown>> => {

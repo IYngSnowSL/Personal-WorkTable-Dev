@@ -5,6 +5,7 @@ export type TaskStatus = 'todo' | 'doing' | 'done' | 'cancelled';
 export type Priority = 'low' | 'normal' | 'high';
 export type ReminderStatus = 'pending' | 'sending' | 'sent' | 'missed' | 'uncertain' | 'failed' | 'cancelled';
 export type EntityRef = { kind: 'task' | 'event'; id: number };
+export type OpenTarget = EntityRef | { kind: 'reminder'; id:number };
 export type TaskInput = {
   title: string;
   details: string;
@@ -15,6 +16,8 @@ export type TaskInput = {
   dueDate: string | null;
 };
 export type Task = TaskInput & { id: number; completedAt: number | null };
+export type Idea = { id: number; title: string; details: string };
+export type ConversionSource = { kind: 'idea' | 'reminder'; id: number };
 
 export type EventTiming =
   | { allDay: true; startDate: string; endDate: string }
@@ -30,6 +33,7 @@ export type ReminderInput = { entity: EntityRef; fireAt: number };
 export type Reminder = {
   id: number;
   title: string;
+  standaloneDetails?: string;
   entity: EntityRef | null;
   fireAt: number;
   status: ReminderStatus;
@@ -37,6 +41,7 @@ export type Reminder = {
   readAt: number | null;
 };
 export type Snapshot = { tasks: Task[]; events: CalendarEvent[]; reminders: Reminder[] };
+export type WorkspaceData = Snapshot & { ideas: Idea[] };
 export type Settings = { directory: string | null; session: string | null; login: boolean; issue: string | null;
   autoBackup:boolean; lastBackup:string|null; hotkey:boolean };
 export type RestoreMode = 'new' | 'replace';
@@ -63,6 +68,7 @@ export type UpdateProgress = {
   percent: number;
 };
 export interface Requests {
+  windowReady: { input: undefined; output: void };
   updateInfo: { input: undefined; output: UpdateInfo };
   checkUpdate: { input: undefined; output: UpdateInfo };
   installUpdate: { input: string; output: void };
@@ -99,8 +105,10 @@ export interface Requests {
   settings: { input: undefined; output: Settings };
   choose: { input: undefined; output: Settings };
   login: { input: boolean; output: Settings };
-  snapshot: { input: undefined; output: Snapshot };
-  saveTask: { input: { id: number | null; task: TaskInput; reminderAt: number | null }; output: Task };
+  snapshot: { input: undefined; output: WorkspaceData };
+  saveIdea: { input: {id:number|null; title:string; details:string}; output: Idea };
+  deleteIdea: { input: number; output: void };
+  saveTask: { input: { id: number | null; task: TaskInput; reminderAt: number | null; source?:ConversionSource }; output: Task };
   statusTask: { input: { id: number; status: TaskStatus }; output: Task };
   planTask: { input: { id: number; day: string | null }; output: Task };
   completeTask: { input: number; output: string };
@@ -109,6 +117,7 @@ export interface Requests {
   saveEvent: { input: { id: number | null; event: EventInput; reminderAt: number | null }; output: CalendarEvent };
   deleteEvent: { input: number; output: void };
   saveReminder: { input: ReminderInput; output: Reminder };
+  saveStandalone: { input: {ideaId:number|null; title:string; details:string; fireAt:number}; output: Reminder };
   cancelReminder: { input: number; output: void };
   readReminder: { input: { id: number; read: boolean }; output: void };
   backup: { input: undefined; output: string | null };
@@ -121,5 +130,5 @@ export interface WorkspaceBridge {
   onChanged(callback: () => void): () => void;
   onCapture(callback: () => void): () => void;
   onFlush(callback: () => void): () => void;
-  onOpenEntity(callback: (entity: EntityRef) => void): () => void;
+  onOpenEntity(callback: (entity: OpenTarget) => void): () => void;
 }

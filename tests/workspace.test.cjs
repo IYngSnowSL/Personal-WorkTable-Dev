@@ -31,6 +31,24 @@ test('月历一次归类截止日和可见日程，含跨年、越界与午夜�
   }
 });
 
+test('月历按计划至截止显示待办，单日和倒置日期不虚构周期', () => {
+  const { calendarGrid } = require('../out/electron/shared/dates');
+  const rows = [
+    ['2026-12-30','2027-01-02'], ['2026-12-31',null], [null,'2026-12-31'],
+    ['2026-12-31','2026-12-31'], [null,null], ['2027-01-02','2026-12-31'],
+    ['2025-01-01','2030-01-01'], ['2026-12-31','2027-01-02'],
+  ].map(([planDate,dueDate],id)=>({id,planDate,dueDate,status:id===7?'cancelled':id===3?'done':'todo'}));
+  const grid=calendarGrid('2026-12',rows,[]);
+  const days=id=>grid.filter(d=>d.tasks.includes(rows[id])).map(d=>d.day);
+  assert.deepEqual(days(0),['2026-12-30','2026-12-31','2027-01-01','2027-01-02']);
+  for(const id of [1,2,3]) assert.deepEqual(days(id),['2026-12-31']);
+  assert.deepEqual(days(4),[]);
+  assert.deepEqual(days(5),['2026-12-31','2027-01-02']);
+  assert.equal(days(6).length,42);
+  assert.deepEqual(days(7),[]);
+  assert.equal(grid.find(d=>d.day==='2026-12-31').tasks.length,6);
+});
+
 test('本周日程从周一到周日，跨年按日期合并日程与当周实际课次', () => {
   const { weekAgenda } = require('../out/electron/shared/agenda');
   const term = { id: 1, start: '2026-12-21', weeks: 4,
@@ -340,7 +358,8 @@ test('计划、截止、错过、逾期与未安排各自独立，重启后仍�
   service.close();
 });
 
-const dropProjects = 'DROP TABLE repeat_rules; DROP TABLE project_tasks; DROP TABLE project_notes; DROP TABLE project_events; DROP TABLE projects;';
+const dropIdeas = 'DROP TABLE ideas; ALTER TABLE reminders DROP COLUMN standalone_details;';
+const dropProjects = dropIdeas+'DROP TABLE repeat_rules; DROP TABLE project_tasks; DROP TABLE project_notes; DROP TABLE project_events; DROP TABLE projects;';
 test('旧工作区升级前生成可读的 v1 副本，升级后保留待办且不反复迁移', (t) => {
   const { root } = fixture(t);
   const file = join(root, DATABASE_NAME);
@@ -352,7 +371,7 @@ test('旧工作区升级前生成可读的 v1 副本，升级后保留待办且�
   const next = new WorkspaceService(openDatabase(file, false));
   try {
     assert.equal(next.task(1).title, baseTask.title);
-    assert.equal(next.db.prepare('PRAGMA user_version').get().user_version, 6);
+    assert.equal(next.db.prepare('PRAGMA user_version').get().user_version, 7);
     for (const table of ['courses','terms','folders','notes','schedules','course_rules']) {
       assert.equal(next.db.prepare('SELECT count(*) AS n FROM '+table).get().n, 0);
     }
@@ -726,6 +745,88 @@ function dailyService(t, clock=()=>now) {
   return service;
 }
 
+test('灵感独立保存，转为待办时仅成功提交一次并保留可选提醒', t=>{
+  const s=dailyService(t);
+  assert.deepEqual(s.snapshot().ideas,[]);
+  const idea=s.saveIdea({id:null,title:'脑图构想',details:'列出三个方向'});
+  const updated=s.saveIdea({...idea,title:'改进脑图'});
+  assert.deepEqual(s.snapshot().ideas,[updated]);
+  assert.equal(s.snapshot().tasks.length,0);
+  assert.equal('ideas' in new AgentWorkspaceV1(s).query({read:true}),false);
+  const input={id:null,task:{...baseTask,title:updated.title,details:updated.details},
+    source:{kind:'idea',id:idea.id},reminderAt:now+60000};
+  assert.throws(()=>s.saveTask({...input,reminderAt:'错误时间'}),/时间/);
+  assert.deepEqual(s.snapshot().ideas,[updated]);
+  assert.equal(s.snapshot().tasks.length,0);
+  const task=s.saveTask(input);
+  assert.equal(task.details,idea.details);
+  assert.deepEqual(s.snapshot().ideas,[]);
+  assert.deepEqual(s.snapshot().reminders[0].entity,{kind:'task',id:task.id});
+  assert.throws(()=>s.saveTask(input),/不存在|已转换/);
+  assert.equal(s.snapshot().tasks.length,1);
+});
+
+test('灵感转为独立提醒后可恢复，再转为待办沿用原提醒、完成与撤销规则', async t=>{
+  const {root,mkdir,cleanups}=fixture(t);
+  const work=new Workspaces(join(root,'profile.json'),err=>{throw err});
+  cleanups.push(()=>work.close());
+  work.choose(mkdir('original'));
+  const s=work.service();
+  const idea=s.saveIdea({id:null,title:'讲座',details:'准备提问'});
+  const spare=s.saveIdea({id:null,title:'保留灵感',details:''});
+  const input={ideaId:idea.id,title:idea.title,details:idea.details,fireAt:Date.now()+86400000};
+  assert.equal(typeof s.saveStandalone,'function');
+  const r=s.saveStandalone(input);
+  assert.equal(r.entity,null);
+  assert.equal(r.standaloneDetails,idea.details);
+  assert.throws(()=>s.saveStandalone(input),/已转换/);
+  assert.deepEqual(s.snapshot().ideas,[spare]);
+  assert.deepEqual(s.snapshot().tasks,[]);
+  assert.deepEqual(new AgentWorkspaceV1(s).query({read:true}).reminders,[]);
+  const backup=join(root,'copy.pwsbackup');
+  await work.backup(backup);
+  await work.restore(backup,'new',mkdir('restored'));
+  const next=work.service();
+  assert.deepEqual(next.snapshot().ideas,[spare]);
+  assert.deepEqual(next.snapshot().reminders,[r]);
+  const convert={id:null,task:{...baseTask,title:'参加讲座',details:r.standaloneDetails},
+    reminderAt:null,source:{kind:'reminder',id:r.id}};
+  assert.throws(()=>next.saveTask({...convert,task:{...baseTask,status:'done'}}));
+  assert.deepEqual(next.snapshot().reminders,[r]);
+  const task=next.saveTask(convert);
+  assert.throws(()=>next.saveTask(convert));
+  assert.equal(next.snapshot().tasks.length,1);
+  const linked=next.snapshot().reminders;
+  assert.equal(linked.length,1);
+  assert.equal(linked[0].id,r.id);
+  assert.equal(linked[0].fireAt,r.fireAt);
+  assert.equal(linked[0].title,task.title);
+  assert.deepEqual(linked[0].entity,{kind:'task',id:task.id});
+  const key=next.completeTask(task.id);
+  assert.equal(next.snapshot().reminders[0].status,'cancelled');
+  next.undoTask(key);
+  assert.deepEqual(next.snapshot().reminders,linked);
+});
+
+test('独立提醒发送中拒绝转换，历史转待办保留已读、原题和时间且不重发', t=>{
+  const s=dailyService(t);
+  const r=s.saveStandalone({ideaId:null,title:'课后复盘',details:'',fireAt:now});
+  const input={id:null,source:{kind:'reminder',id:r.id},task:baseTask,reminderAt:null};
+  const claimed=s.claim(now,now);
+  assert.equal(claimed.standaloneDetails,'');
+  assert.throws(()=>s.saveTask(input),/正在发送/);
+  assert.equal(s.snapshot().tasks.length,0);
+  s.finish(r.id,'sent');
+  s.markRead(r.id,true);
+  const task=s.saveTask(input);
+  assert.equal(s.claim(now+5000,now),undefined);
+  const history=s.snapshot().reminders[0];
+  assert.deepEqual([history.title,history.fireAt,history.readAt,history.status],[r.title,now,now,'sent']);
+  s.deleteTask(task.id);
+  assert.equal(s.snapshot().reminders[0].entity,null);
+  assert.throws(()=>s.saveTask(input),/已转换/);
+});
+
 test('就地改期只改计划日，保留截止日、提醒和独立日程', t=>{
   const s = dailyService(t);
   const task = s.writeTask(null,baseTask);
@@ -914,30 +1015,35 @@ test('每日自动备份按工作区启用，同一天不覆盖，重新启动�
   assert.ok(fs.existsSync(file));
 });
 
-test('模式 3 至 5 可逐步升级到模式 6，保留心得与项目，拒绝坏的重复规则', t=>{
+test('模式 3 至 6 可升级到模式 7，保留心得、项目、待发提醒和旧备份', t=>{
   const {root,mkdir}=fixture(t);
   const {validateBackup}=require('../out/electron/main/database');
-  for (const version of [3,4,5]) {
+  for (const version of [3,4,5,6]) {
     const folder=mkdir('v'+version);
     const file=join(folder,DATABASE_NAME);
     const old=new WorkspaceService(openDatabase(file,true));
     try {
       old.writeTask(null,baseTask);
       if(version>=4) old.notes.saveJournal({day:'2026-12-10',body:'旧心得',revision:0});
-      if(version===5){
+      old.writeReminder({kind:'task',id:1},now+60000);
+      if(version>=5){
         const id=old.projects.save({id:null,title:'作业',details:''});
         old.projects.link({kind:'task',id:1,project:id,attach:true});
-        old.db.exec('DROP TABLE repeat_rules');
+        old.db.exec(dropIdeas);
+        if(version===5) old.db.exec('DROP TABLE repeat_rules');
       } else old.db.exec(dropProjects);
       if(version<4) old.db.exec('DROP TABLE journal');
       old.db.exec('PRAGMA user_version='+version);
     } finally {old.close();}
     const current=new WorkspaceService(openDatabase(file,false));
     try {
-      assert.equal(current.db.prepare('PRAGMA user_version').get().user_version,6);
+      assert.equal(current.db.prepare('PRAGMA user_version').get().user_version,7);
+      assert.deepEqual(current.snapshot().ideas,[]);
+      assert.deepEqual(current.snapshot().reminders[0].entity,{kind:'task',id:1});
+      assert.equal(current.snapshot().reminders[0].standaloneDetails,undefined);
       assert.equal(current.task(1).title,baseTask.title);
       if(version>=4) assert.equal(current.notes.journal('2026-12-10').body,'旧心得');
-      if(version===5) assert.deepEqual(current.projects.list()[0].tasks,[1]);
+      if(version>=5) assert.deepEqual(current.projects.list()[0].tasks,[1]);
       const protectedDir=join(folder,'protection');
       const backup=validateBackup(join(protectedDir,fs.readdirSync(protectedDir)[0]));
       try {assert.equal(backup.prepare('PRAGMA user_version').get().user_version,version);}

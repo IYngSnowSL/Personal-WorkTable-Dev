@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { EntityRef, UpdateProgress, WorkspaceBridge } from '../shared/model';
+import type { OpenTarget, UpdateProgress, WorkspaceBridge } from '../shared/model';
 
 const bridge: WorkspaceBridge = {
   onUpdate(callback) {
@@ -24,7 +24,7 @@ const bridge: WorkspaceBridge = {
     return () => ipcRenderer.removeListener('workspace.changed', listener);
   },
   onOpenEntity(callback) {
-    const listener = (_event: unknown, entity: EntityRef) => callback(entity);
+    const listener = (_event: unknown, entity: OpenTarget) => callback(entity);
     ipcRenderer.on('workspace.open-entity', listener);
     return () => ipcRenderer.removeListener('workspace.open-entity', listener);
   },

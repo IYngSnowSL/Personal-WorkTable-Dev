@@ -1,6 +1,6 @@
 # 开发阶段与验收
 
-当前版本实测结果见 [0.6.0 验收记录](0.6.0.md)。历史资料见 [0.2.1 课表验收记录](0.2.1.md)和[首版复审](REVIEW.md)。
+当前正式版见 [0.8.0 验收记录](0.8.0.md)，发布前的开发快照见[实现和复核结果](../.hermes/plans/2026-12-20_020118-workspace-audit-imports.md#verification)。历史资料见 [0.7.0](0.7.0.md)、[0.6.0](0.6.0.md)、[0.2.1](0.2.1.md)和[首版复审](REVIEW.md)。
 
 ## 交付阶段
 
@@ -9,6 +9,27 @@
 3. 0.2.0 同期交付 Markdown 笔记和课表，核对中文搜索、导出、教学周与单双周、首页和月历联动以及旧版升级恢复。
 4. 0.2.1 支持学期作息、同课多时段和周表粘贴。按[示例](0.2.1.md#试用周表粘贴)核对新增、重复、跳过和分段周次。
 5. 0.6.0 包含每日心得、续写、侧栏、改期和撤销、项目、搜索、统计和自动化。详见[开发计划](ROADMAP.md)。
+6. 0.7.0 加入主动检查更新、签名与保护副本验证、登录启动状态回读。模拟回调与实际安装器试验分开记录。
+7. 0.8.0 增加首页周视图和月历周期，灵感可转待办或独立提醒，独立提醒可转待办。核对默认待办、取消转换、重复点击、提醒已发送与发送中、旧会话及原处替换。
+
+## 验证 0.7.0 升级到 0.8.0
+
+准备两版主程序及各自的完整运行目录，在同一 PowerShell 会话依次执行以下步骤。先用 0.7.0 写入测试数据，再用 0.8.0 打开同一工作区，核对模式 6 保护副本与模式 7 新库。单独验证旧发行版本时使用匹配该版本的测试代码。
+
+```powershell
+npm run build
+$env:PWS_TRIAL = Join-Path ([IO.Path]::GetTempPath()) ('Personal-Workspace-Validation-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $env:PWS_TRIAL
+$env:PWS_INITIAL_VERSION = '0.7.0'
+$env:PWS_EXECUTABLE = 'C:\path\to\0.7.0\Personal Workspace.exe'
+node --test tests/upgrade.test.cjs
+if ($LASTEXITCODE) { throw '0.7.0 写入失败' }
+$env:PWS_EXECUTABLE = 'C:\path\to\0.8.0\Personal Workspace.exe'
+$env:PWS_EXPECT_VERSION = '0.8.0'
+node --test tests/upgrade.test.cjs
+```
+
+两段均成功才算通过。若第二段改用源码，清空 `PWS_EXECUTABLE`、设置 `PWS_EXPECT_VERSION=development` 并运行 `node --require ./scripts/electron-dev.cjs --test tests/upgrade.test.cjs`。升级测试只验证应用打开已有资料。整机断网安装、覆盖安装、卸载和实际 Windows 会话行为按下文另验。
 
 ## 首版验收方法
 

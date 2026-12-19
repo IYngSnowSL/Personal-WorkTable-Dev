@@ -15,12 +15,14 @@ test('Windows 安装升级后重新打开同一份工作区', { timeout: 40000 }
     mkdirSync(profile);
     mkdirSync(folder);
   }
+  const development = !initial && process.env.PWS_EXPECT_VERSION==='development';
   const application = await _electron.launch({
-    executablePath: process.env.PWS_EXECUTABLE || join(trial, 'app', 'Personal Workspace.exe'),
-    args: ['--user-data-dir=' + profile],
+    ...(!development && {executablePath: process.env.PWS_EXECUTABLE || join(trial, 'app', 'Personal Workspace.exe')}),
+    args: [...(development ? [resolve(__dirname,'..')] : []),'--user-data-dir=' + profile],
   });
   t.after(() => application.close());
   const version = await application.evaluate(({ app }) => app.getVersion());
+  const toSchema7 = development || (!initial && version === '0.8.0' && process.env.PWS_INITIAL_VERSION === '0.7.0');
   assert.equal(await application.evaluate(({ app }) => app.commandLine.hasSwitch('no-sandbox')), false);
   const page = await application.firstWindow();
   await page.context().setOffline(true);
@@ -36,14 +38,18 @@ test('Windows 安装升级后重新打开同一份工作区', { timeout: 40000 }
     await page.getByLabel('计划日').fill('2026-12-11');
     await page.getByLabel('截止日期', { exact: true }).fill('2026-12-18');
     await page.getByRole('button', { name: '保存' }).click();
+  } else if (development) {
+    assert.equal(await application.evaluate(({app})=>app.isPackaged),false);
+    assert.equal(process.env.PWS_INITIAL_VERSION,'0.7.0');
   } else {
     assert.equal(version, process.env.PWS_EXPECT_VERSION ?? '0.2.0');
   }
+  if (toSchema7) await page.locator('.week-days').waitFor();
   await page.getByRole('button', { name: '待办事项' }).click();
   await page.getByText(title, { exact: true }).click();
   assert.equal(await page.getByLabel('计划日').inputValue(), '2026-12-11');
   assert.equal(await page.getByLabel('截止日期', { exact: true }).inputValue(), '2026-12-18');
-  if (initial && ['0.2.0','0.2.1','0.6.0'].includes(version)) {
+  if (initial && ['0.2.0','0.2.1','0.6.0','0.7.0'].includes(version)) {
     const result = await page.evaluate(async (version) => {
       const {session} = (await window.workspace.request('settings')).value;
       async function save(key,input) {
@@ -55,7 +61,7 @@ test('Windows 安装升级后重新打开同一份工作区', { timeout: 40000 }
       for (const weekday of [1,3]) await save('saveCourse',{id:null,termId:term.id,weekday,title:'高数',
         teacher:'陈老师',room:'教室'+weekday,firstWeek:1,lastWeek:16,start:'08:00',end:'09:40',cycle:'all'});
       const note = await save('saveNote',{id:null,folderId:null,title:'复习',revision:null,body:'初稿'});
-      if (version === '0.6.0') {
+      if (version === '0.6.0' || version === '0.7.0') {
         await save('login',false);
         await save('autoBackup',true);
         await save('saveProject',{id:null,title:'期末复习',details:''});
@@ -67,7 +73,7 @@ test('Windows 安装升级后重新打开同一份工作区', { timeout: 40000 }
     },version);
     assert.equal(result.revision,2);
   }
-  if (!initial && version==='0.7.0' && process.env.PWS_INITIAL_VERSION==='0.6.0') {
+  if (toSchema7 || (!initial && version==='0.7.0' && process.env.PWS_INITIAL_VERSION==='0.6.0')) {
     const state = await page.evaluate(async () => {
       const {session,directory,autoBackup,login}=(await window.workspace.request('settings')).value;
       const note=(await window.workspace.request('note',1,session)).value;
@@ -81,6 +87,22 @@ test('Windows 安装升级后重新打开同一份工作区', { timeout: 40000 }
     assert.deepEqual(state,{directory:require('node:fs').realpathSync(folder),autoBackup:true,login:false,
       body:'保留修订后的正文',revision:2,project:'期末复习',courses:2,theme:'dark',motion:'reduce',sidebar:'true'});
     t.diagnostic('升级保留工作区、待办、项目、课程、笔记修订、启动偏好、自动备份、主题、动效和侧栏设置。');
+  }
+  if (toSchema7) {
+    const {readdirSync}=require('node:fs');
+    const {validateBackup}=require('../out/electron/main/database');
+    const dir=join(folder,'protection');
+    const files=readdirSync(dir).filter(f=>f.startsWith('before-upgrade-'));
+    assert.equal(files.length,1);
+    for(const [file,schema] of [[join(dir,files[0]),6],[join(folder,'workspace.sqlite'),7]]) {
+      const db=validateBackup(file);
+      try {
+        assert.equal(db.prepare('PRAGMA user_version').get().user_version,schema);
+        assert.equal(db.prepare('SELECT title FROM tasks').get().title,title);
+        if(schema===7) assert.equal(db.prepare('SELECT count(*) AS n FROM ideas').get().n,0);
+      } finally {db.close();}
+    }
+    t.diagnostic('已校验 0.7.0 的模式 6 保护副本和升级后的模式 7 工作区。');
   }
   if (!initial && ['0.2.0','0.2.1','0.6.0'].includes(version)) {
     const { readdirSync } = require('node:fs');
@@ -115,5 +137,5 @@ test('Windows 安装升级后重新打开同一份工作区', { timeout: 40000 }
       }
     } finally { db.close(); }
   }
-  t.diagnostic(version + ' 已在默认沙箱下读取测试待办。');
+  t.diagnostic((development?'开发版':version) + ' 已在默认沙箱下读取测试待办。');
 });

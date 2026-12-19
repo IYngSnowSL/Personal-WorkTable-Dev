@@ -7,7 +7,8 @@ SQLite 使用 Electron 自带的 `node:sqlite`，Windows 包与当前 Electron �
 ## 进程内接口
 
 - 请求集中在 `workspace.request`，只接受约定的操作键。`settings`、`choose` 和 `login` 管理目录和登录启动。
-- `snapshot` 查询任务、日程、提醒。`saveTask`、`saveEvent` 和 `saveReminder` 保存记录。任务可设置状态，日程和任务可删除，提醒可取消、切换已读。
+- `snapshot` 查询任务、日程、提醒和灵感。0.8.0 增加 `saveIdea`、`deleteIdea`、`saveStandalone`，`saveTask` 可带灵感或独立提醒的来源。主进程在当前会话内用事务完成转换，再由页面定位新事项。助手 V1 的查询范围保持原样。
+- 当应用仅在托盘运行时，快捷记录与通知点击会等待新窗口完成首次刷新并请求 `windowReady`。主进程核对工作区会话再交付请求。独立提醒按提醒编号定位，关联提醒仍打开原事项。
 - `backup` 和 `restore` 经原生文件对话框获取路径。恢复会暂停调度，数据编辑与恢复互斥。
 - `workspace.changed` 通知窗口刷新。`workspace.open-entity` 打开系统通知关联的事项。
 - 每个活动数据库连接持有独立的会话标识。写入请求在主进程核对该标识，同目录替换和失败重开都会使旧标识失效。表单打开时保存当时的标识，恢复期间界面暂停交互。

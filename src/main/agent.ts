@@ -18,7 +18,8 @@ export class AgentWorkspaceV1 {
 
   query(grant: AgentGrant): Snapshot {
     if (grant.read !== true) throw new InputError('助手没有读取授权。');
-    return this.workspace.snapshot();
+    const {tasks,events,reminders} = this.workspace.snapshot();
+    return {tasks,events,reminders:reminders.filter(item=>item.standaloneDetails===undefined)};
   }
 
   write(grant: AgentGrant, change: AgentChange): AgentRecord {

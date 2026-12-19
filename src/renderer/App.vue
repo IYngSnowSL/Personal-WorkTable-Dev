@@ -2,13 +2,14 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import {
   ArrowDownToLine, ArrowRight, ArrowUpRight, Bell, BookOpen, CalendarDays, Check, CircleAlert, Clock3, Folder, NotebookPen,
-  FolderOpen, GraduationCap, HardDrive, Inbox, LayoutGrid, ListTodo, Moon, Plus, Search, Settings as Gear, Sun, X, PanelLeftClose, PanelLeftOpen,
+  FolderOpen, GraduationCap, HardDrive, Inbox, LayoutGrid, Lightbulb, ListTodo, Moon, Plus, Search, Settings as Gear, Sun, X, PanelLeftClose, PanelLeftOpen,
 } from 'lucide-vue-next';
-import type { CalendarEvent, EntityRef, Reminder, Requests, Settings, Snapshot, Task, TaskStatus } from '../shared/model';
+import type { CalendarEvent, OpenTarget, Reminder, Requests, Settings, WorkspaceData, Task, TaskStatus } from '../shared/model';
 import { addDays, dayDate, formatTime, localDay, resetDateFormats, taskFlags } from '../shared/dates';
 import { weekAgenda, type AgendaItem } from '../shared/agenda';
 import { agendaKey, agendaLabel, dayLabel, reminderLabels, statusLabels } from './presentation';
-import type { Editor } from './editor';
+import type { Editor, TaskSource } from './editor';
+import InboxSwitch from './InboxSwitch.vue';
 import ContourField from './ContourField.vue';
 import TaskRow from './TaskRow.vue';
 import UndoToast from './UndoToast.vue';
@@ -52,7 +53,7 @@ const headings: Record<Page, string> = {
   home: '今日工作台', inbox: '收集箱', tasks: '待办事项', calendar: '月历', reminders: '提醒中心', settings: '设置',
 };
 const settings = ref<Settings | null>(null);
-const data = shallowRef<Snapshot>({ tasks: [], events: [], reminders: [] });
+const data = shallowRef<WorkspaceData>({ tasks: [], events: [], reminders: [], ideas: [] });
 const today = ref(localDay());
 const calendarDay = ref(today.value);
 const schedule = shallowRef<Timetable>({ terms: [], courses: [], stamp:'' });
@@ -73,10 +74,14 @@ const searching = ref(false);
 const repeats = ref(false);
 const captureDialog = ref<HTMLDialogElement>();
 const captureTitle = ref('');
+const captureKind = ref<'task'|'idea'>('task');
+const inboxKind = ref<'task'|'idea'>('task');
+const showingIdeas = computed(()=>page.value==='inbox' && inboxKind.value==='idea');
 const commands = ['快速记录','新建待办','新建笔记','新建日程','重复任务','切换主题',
   ...nav.map(n=>'打开'+n.label),'打开设置'];
 function capture() {
   if (!settings.value?.session || busy.value || document.querySelector('dialog[open]')) return;
+  if (!captureTitle.value.trim()) captureKind.value='task';
   error.value = '';
   captureDialog.value?.showModal();
 }
@@ -111,7 +116,7 @@ const planDialog = ref<HTMLDialogElement>();
 const planning = ref<Task>();
 const planDay = ref('');
 const editor = ref<Editor | null>(null);
-const nextEntity = ref<EntityRef | null>(null);
+const nextEntity = ref<OpenTarget | null>(null);
 const theme = ref(localStorage.getItem('workspace-theme') === 'dark' ? 'dark' : 'light');
 const reduced = ref(localStorage.getItem('workspace-motion') === 'reduce');
 watch(reduced, value => {
@@ -123,6 +128,10 @@ const query = ref('');
 const filter = ref<'all' | 'active' | 'overdue' | TaskStatus>('all');
 watch([query,filter],()=>{taskPage.value=1;});
 const reminderFilter = ref<'all' | 'pending' | 'history'>('all');
+const reminderPage = ref(1);
+const reminderFocus = ref(0);
+watch(reminderFilter,()=>{reminderPage.value=1; reminderFocus.value=0;});
+watch(inboxKind,()=>{if(page.value==='inbox'){query.value='';filter.value='all';taskPage.value=1;}});
 let timer: ReturnType<typeof setInterval>;
 let noticeTimer: ReturnType<typeof setTimeout>;
 let revision = 0;
@@ -141,6 +150,11 @@ watch(editor, (value) => {
 });
 
 const inboxTasks = computed(() => data.value.tasks.filter((task) => task.inbox));
+const inboxCount = computed(()=>inboxTasks.value.length+data.value.ideas.length);
+const visibleIdeas = computed(()=>{
+  const term=query.value.trim().toLowerCase();
+  return term ? data.value.ideas.filter(idea=>(idea.title+'\n'+idea.details).toLowerCase().includes(term)) : data.value.ideas;
+});
 const unread = computed(() => data.value.reminders.filter((item) => item.readAt === null &&
   item.status !== 'pending' && item.status !== 'sending' && item.status !== 'cancelled').length);
 const week = computed(() => weekAgenda(today.value, data.value.events, schedule.value));
@@ -334,7 +348,11 @@ async function refresh() {
       planDialog.value?.close();
       planning.value = undefined;
       focusCourse.value = null;
-      data.value = { tasks: [], events: [], reminders: [] };
+      data.value = { tasks: [], events: [], reminders: [], ideas: [] };
+      inboxKind.value=captureKind.value='task';
+      reminderFocus.value=0;
+      reminderPage.value=1;
+      reminderFilter.value='all';
       quickTitle.value = query.value = '';
       nextEntity.value = null;
       editor.value = null;
@@ -342,7 +360,7 @@ async function refresh() {
     }
     settings.value = state.value;
     if (!state.value.directory) {
-      data.value = { tasks: [], events: [], reminders: [] };
+      data.value = { tasks: [], events: [], reminders: [], ideas: [] };
       return;
     }
     const [next, timetable] = await Promise.all([
@@ -388,6 +406,32 @@ function newTask(inbox = false, planned = false) {
   editor.value = { kind: 'task', value: null, inbox, planDate: planned ? today.value : null };
 }
 
+function convertToTask(source:TaskSource) {
+  editor.value={kind:'task',value:null,inbox:false,planDate:null,source};
+}
+
+async function showReminder(id:number) {
+  const session=settings.value?.session;
+  if (!session || !await navigate('reminders')) return;
+  reminderFilter.value='all';
+  await refresh();
+  if (session!==settings.value?.session) return;
+  const index=visibleReminders.value.findIndex(item=>item.id===id);
+  if (index<0) return;
+  reminderPage.value=Math.floor(index/50)+1;
+  reminderFocus.value=id;
+  await nextTick();
+  document.getElementById('reminder-'+id)?.focus();
+}
+
+function editorSaved(message:string,target?:{kind:'task'|'reminder';id:number}) {
+  editor.value=null;
+  inform(message);
+  if (target?.kind==='task') void jump({kind:'task',id:target.id});
+  else if (target) void showReminder(target.id);
+  else void refresh();
+}
+
 function editTask(task: Task) {
   editor.value = { kind: 'task', value: task, inbox: task.inbox, planDate: task.planDate };
 }
@@ -400,12 +444,13 @@ function newEvent(day = today.value) {
   editor.value = { kind: 'event', value: null, day };
 }
 
-async function openEntity(entity: EntityRef) {
+async function openEntity(entity: OpenTarget) {
   if (busy.value || document.querySelector('.update-dialog[open]')) return;
   if (editor.value) {
     nextEntity.value = entity;
     return;
   }
+  if (entity.kind==='reminder') return showReminder(entity.id);
   await refresh();
   const match = entity.kind === 'task'
     ? data.value.tasks.find((item) => item.id === entity.id)
@@ -447,17 +492,25 @@ function toggleTask(task: Task) {
 function quickAdd(popup=false) {
   const title = popup?captureTitle:quickTitle;
   if (!title.value.trim()) return;
+  const kind=popup?captureKind.value:inboxKind.value;
+  function saved() {
+    title.value='';
+    inboxKind.value=kind;
+    if (popup) captureDialog.value?.close();
+    else { query.value=''; filter.value='all'; taskPage.value=1; }
+    return kind==='idea'?'已加入收集箱 · 灵感':'已加入收集箱';
+  }
+  if (kind==='idea') {
+    void run('saveIdea',{id:null,title:title.value,details:''},saved);
+    return;
+  }
   void run('saveTask', {
     id: null, reminderAt: null,
     task: {
       title: title.value, details: '', priority: 'normal', status: 'todo',
       planDate: null, dueDate: null, inbox: true,
     },
-  }, () => {
-    title.value = '';
-    if (popup) captureDialog.value?.close();
-    return '已加入收集箱';
-  });
+  }, saved);
 }
 
 function readReminder(item: Reminder) {
@@ -496,6 +549,7 @@ function keyboard(event: KeyboardEvent) {
     else if (page.value === 'timetable') timetablePage.value?.create();
     else if (page.value === 'calendar') newEvent(calendarDay.value);
     else if (page.value === 'reminders') editor.value = { kind: 'reminder' };
+    else if (showingIdeas.value) editor.value={kind:'idea',value:null};
     else newTask(page.value === 'inbox', page.value === 'home');
   }
 }
@@ -516,7 +570,10 @@ onMounted(() => {
   timer = setInterval(() => { today.value = localDay(); }, 15_000);
   window.addEventListener('keydown', keyboard);
   window.addEventListener('focus', refreshOnFocus);
-  void refresh();
+  void refresh().then(async()=>{
+    await nextTick();
+    await window.workspace.request('windowReady',undefined);
+  });
 });
 onUnmounted(() => {
   clearInterval(timer);
@@ -537,10 +594,11 @@ onUnmounted(() => {
       <nav>
         <button v-for="item in nav" :key="item.key" class="nav-item" :class="{ current: page === item.key }"
           :aria-current="page === item.key ? 'page' : undefined" :disabled="!settings?.directory"
-          :aria-label="collapsed ? item.label : undefined" :data-label="item.label" :title="item.label" @click="navigate(item.key)">
+          :aria-label="item.label" :aria-description="item.key==='inbox'?inboxCount+' 条记录':item.key==='reminders'?unread+' 条未读':undefined"
+          :data-label="item.label" :title="item.label" @click="navigate(item.key)">
           <component :is="item.icon" :size="18" />
           <span>{{ item.label }}</span>
-          <span v-if="item.key === 'inbox' && inboxTasks.length" class="nav-count">{{ inboxTasks.length }}</span>
+          <span v-if="item.key === 'inbox' && inboxCount" class="nav-count">{{ inboxCount }}</span>
           <span v-if="item.key === 'reminders' && unread" class="nav-count unread">{{ unread }}</span>
         </button>
       </nav>
@@ -622,6 +680,9 @@ onUnmounted(() => {
             <button v-if="page === 'calendar'" class="button primary" @click="newEvent(calendarDay)"><Plus :size="18" />新建日程</button>
             <button v-else-if="page === 'reminders'" class="button primary" @click="editor = { kind: 'reminder' }">
               <Plus :size="18" />新建提醒
+            </button>
+            <button v-else-if="showingIdeas" class="button primary" title="新建灵感 Ctrl+N" @click="editor={kind:'idea',value:null}">
+              <Plus :size="18"/>新建灵感
             </button>
             <div v-else-if="page === 'home' || page === 'tasks' || page === 'inbox'" class="study-row">
               <button v-if="page==='tasks'" class="button secondary" @click="repeats=true"><Repeat2 :size="16"/>重复任务</button>
@@ -705,11 +766,35 @@ onUnmounted(() => {
 
           <template v-else-if="page === 'tasks' || page === 'inbox'">
             <form v-if="page === 'inbox'" class="quick-add panel" @submit.prevent="quickAdd()">
-              <Inbox :size="20" />
-              <input v-model="quickTitle" maxlength="200" aria-label="快速收集待办" placeholder="记录一件稍后整理的事">
+              <InboxSwitch v-model="inboxKind" :tasks="inboxTasks.length" :ideas="data.ideas.length"/>
+              <input v-model="quickTitle" maxlength="200" :aria-label="showingIdeas?'快速收集灵感':'快速收集待办'"
+                :placeholder="showingIdeas?'随手记下一个想法':'记录一件稍后整理的事'">
               <button class="button primary" type="submit" :disabled="!quickTitle.trim() || busy"><Plus :size="17" />收集</button>
             </form>
-            <section class="panel">
+            <section v-if="showingIdeas" class="panel">
+              <div class="panel-head list-filter">
+                <label class="search"><Search :size="17"/><input v-model="query" aria-label="搜索灵感" placeholder="搜索灵感和备注"></label>
+                <span class="study-hint">需要行动时，再转为待办或提醒</span>
+              </div>
+              <div class="list-body">
+                <PagedRows :rows="visibleIdeas" v-model:page="taskPage" v-slot="{ items }">
+                  <div v-for="idea in items" :key="idea.id" class="idea-row">
+                    <span class="feature-icon warning"><Lightbulb :size="17"/></span>
+                    <button class="idea-content" :aria-label="idea.title" @click="editor={kind:'idea',value:idea}">
+                      <strong>{{ idea.title }}</strong><span v-if="idea.details">{{ idea.details }}</span>
+                    </button>
+                    <button class="button small secondary" @click="convertToTask({kind:'idea',value:idea})"><ListTodo :size="15"/>转为待办</button>
+                    <button class="button small quiet" @click="editor={kind:'reminder',idea}"><Bell :size="15"/>转为提醒</button>
+                  </div>
+                </PagedRows>
+                <div v-if="!visibleIdeas.length" class="empty">
+                  <span class="feature-icon warning"><Lightbulb :size="25"/></span>
+                  <h3>{{ query?'没有匹配的灵感':'还没有灵感' }}</h3>
+                  <p v-if="!query">在上方输入想法，或在快速记录中选择「灵感」。</p>
+                </div>
+              </div>
+            </section>
+            <section v-else class="panel">
               <div class="panel-head list-filter">
                 <label class="search"><Search :size="17" /><input v-model="query" aria-label="搜索待办" placeholder="搜索待办"></label>
                 <select v-model="filter" aria-label="按状态筛选">
@@ -751,14 +836,18 @@ onUnmounted(() => {
               </select>
             </div>
             <div v-if="visibleReminders.length" class="list-body">
-              <PagedRows :key="reminderFilter" :rows="visibleReminders" v-slot="{ items }">
-              <div v-for="item in items" :key="item.id" class="reminder-row">
+              <PagedRows v-model:page="reminderPage" :rows="visibleReminders" v-slot="{ items }">
+              <div v-for="item in items" :key="item.id" :id="'reminder-'+item.id" tabindex="-1"
+                class="reminder-row" :class="{'study-target':item.id===reminderFocus}">
                 <span class="feature-icon" :class="item.status === 'failed' ? 'danger' : item.status === 'missed' ? 'warning' : 'accent'">
                   <Bell :size="17" />
                 </span>
                 <div class="reminder-copy"><strong>{{ item.title }}</strong>
-                  <span>{{ formatTime(item.fireAt) }} · {{ reminderLabels[item.status] }}{{ item.recovered && item.status === 'sent' ? ' · 补发' : '' }}</span>
+                  <span v-if="item.standaloneDetails" class="idea-details">{{ item.standaloneDetails }}</span>
+                  <span>{{ item.standaloneDetails!==undefined?'独立提醒 · ':'' }}{{ formatTime(item.fireAt) }} · {{ reminderLabels[item.status] }}{{ item.recovered && item.status === 'sent' ? ' · 补发' : '' }}</span>
                 </div>
+                <button v-if="item.standaloneDetails!==undefined" class="button secondary small" :disabled="busy || item.status==='sending'"
+                  @click="convertToTask({kind:'reminder',value:item})"><ListTodo :size="15"/>转为待办</button>
                 <button v-if="item.entity" class="button quiet small" @click="openEntity(item.entity)">打开事项</button>
                 <button v-if="item.status === 'pending'" class="button quiet small" :disabled="busy"
                   @click="run('cancelReminder', item.id, () => '提醒已取消')">取消提醒</button>
@@ -826,7 +915,9 @@ onUnmounted(() => {
         <button type="button" class="icon-button" aria-label="关闭记录" @click="captureDialog?.close()"><X :size="16"/></button>
       </header>
       <div class="editor-body">
-        <input v-model="captureTitle" maxlength="200" required autofocus aria-label="记录内容" placeholder="记下一个想法或待办">
+        <InboxSwitch v-model="captureKind"/>
+        <input v-model="captureTitle" maxlength="200" required autofocus aria-label="记录内容" :placeholder="captureKind==='idea'?'记下一个想法':'记下一件待办'">
+        <span class="study-hint">{{ captureKind==='idea'?'保存至收集箱的灵感栏，不计入待办。':'保存至收集箱，之后可安排日期。' }}</span>
         <p v-if="error" class="inline-error" role="alert">{{error}}</p>
       </div>
       <footer class="editor-footer"><span class="spacer study-hint">Enter 保存　 Esc 收起</span>
@@ -857,5 +948,5 @@ onUnmounted(() => {
     </form>
   </dialog>
   <WorkspaceEditor v-if="editor && settings?.session" :key="settings.session" :session="settings.session" :editor="editor" :snapshot="data" @close="editor = null"
-    @saved="(message) => { editor = null; inform(message); refresh(); }" />
+    @saved="editorSaved" />
 </template>
