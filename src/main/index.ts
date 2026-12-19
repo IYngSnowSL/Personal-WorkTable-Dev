@@ -1,5 +1,7 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, Tray } from 'electron';
-import { appendFileSync, mkdirSync, realpathSync } from 'node:fs';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, Notification, powerMonitor, Tray } from 'electron';
+import { appendFileSync, existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { installerName, ReleaseUpdater } from './updater';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { EntityRef, Reminder, Requests, Result } from '../shared/model';
@@ -42,6 +44,26 @@ function report(error: unknown): void {
 
 const installDirectory = app.isPackaged ? realpathSync(dirname(process.execPath)) : undefined;
 const workspaces = new Workspaces(join(logDir, 'workspace-settings.json'), report, installDirectory);
+const installed = Boolean(installDirectory && process.platform === 'win32' && !profile &&
+  existsSync(join(installDirectory, 'Uninstall Personal Workspace.exe')));
+const updateDirectory = join(logDir, 'updates');
+let updating = false;
+const updater = new ReleaseUpdater(app.getVersion(), installed, {
+  directory: updateDirectory,
+  fetch: (url, options) => net.fetch(url, options),
+  progress: status => window?.webContents.send('workspace.update', status),
+  backup: async () => { await workspaces.protectUpdate(); },
+  launch: installer => new Promise<void>((resolveLaunch, reject) => {
+    const child = spawn(installer, ['/S', '/currentuser', '--updated', '--force-run'], {
+      detached: true, stdio: 'ignore', windowsHide: true, cwd: updateDirectory,
+    });
+    child.once('error', reject);
+    child.once('spawn', () => {
+      child.unref();
+      resolveLaunch();
+    });
+  }),
+});
 
 function changed(): void {
   if (window && !window.isDestroyed() && !window.webContents.isLoadingMainFrame()) {
@@ -158,6 +180,7 @@ const scan = (call: () => void): void => {
 
 let automationIssue:string|null = null;
 function dailyWork() {
+  if (updating) return;
   const service = workspaces.available();
   if (!service) return;
   const prior = automationIssue;
@@ -179,7 +202,7 @@ let hotkeyIssue:string|null = null;
 function registerCapture() {
   if (globalShortcut.isRegistered(accelerator)) return true;
   return globalShortcut.register(accelerator,()=>{
-    if (!workspaces.available() || dialogOpen) return;
+    if (updating || !workspaces.available() || dialogOpen) return;
     const panel = openWindow(true);
     if (!panel.webContents.isLoadingMainFrame()) panel.webContents.send('workspace.capture');
   });
@@ -190,13 +213,18 @@ function enableCapture() {
   if (settings.directory && settings.hotkey) hotkeyIssue = registerCapture()?null:keyConflict;
 }
 
+const loginOptions = { path: process.execPath, args: ['--startup'] };
+function windowsLoginEnabled() {
+  const state = app.getLoginItemSettings(loginOptions);
+  return state.openAtLogin && state.executableWillLaunchAtLogin;
+}
+
 function applyLogin(): void {
   const { directory, login } = workspaces.settings();
-  if (process.platform !== 'win32' || profile || !app.isPackaged || !directory) return;
-  const options = { path: process.execPath, args: ['--startup'] };
+  if (!installed || !directory) return;
   try {
-    app.setLoginItemSettings({ openAtLogin: login, ...options });
-    if (app.getLoginItemSettings(options).openAtLogin !== login) throw new Error('Login item mismatch');
+    app.setLoginItemSettings({ openAtLogin: login, enabled: login, ...loginOptions });
+    if (windowsLoginEnabled() !== login) throw new Error('Login item mismatch');
     loginIssue = null;
   } catch (error) {
     report(error);
@@ -217,8 +245,28 @@ async function useDialog<T>(run: (parent: BrowserWindow) => Promise<T>): Promise
 function registerIpc(): void {
   type HandlerMap = { [K in keyof Requests]: (input: unknown) => Requests[K]['output'] | Promise<Requests[K]['output']> };
   const handlers: HandlerMap = {
+    updateInfo: () => updater.info(),
+    checkUpdate: () => updater.check(),
+    cancelUpdate: () => updater.cancel(),
+    installUpdate: async version => {
+      if (updating || dialogOpen || notePending || workspaces.working()) {
+        throw new check.InputError('请先保存编辑内容并完成当前操作。');
+      }
+      updating = true;
+      try {
+        await updater.install(version);
+      } finally { updating = false; }
+      app.quit();
+    },
     settings: () => {
       const settings = workspaces.settings();
+      if (installed && settings.directory) {
+        try { settings.login = windowsLoginEnabled(); }
+        catch (error) {
+          report(error);
+          settings.issue ??= '无法读取开机自启动状态，请在 Windows 启动应用中核对。';
+        }
+      }
       if (hotkeyIssue && !settings.issue) settings.issue = hotkeyIssue;
       settings.hotkey = globalShortcut.isRegistered(accelerator);
       if (automationIssue && !settings.issue) settings.issue = automationIssue;
@@ -384,6 +432,7 @@ function registerIpc(): void {
     }),
   };
   const sessionRequests = new Set<keyof Requests>([
+    'installUpdate', 'cancelUpdate',
     'repeatRules','addRepeat','stopRepeat','autoBackup','hotkey',
     'projects','saveProject','removeProject','projectLink','search',
     'exportNote', 'noteState', 'journal', 'saveJournal', 'review', 'completeTask', 'undoTask',
@@ -401,6 +450,9 @@ function registerIpc(): void {
     }
     try {
       const operation = key as keyof Requests;
+      if (updating && !['cancelUpdate','settings','snapshot','timetable','updateInfo'].includes(operation)) {
+        throw new check.InputError('升级期间暂时不能修改工作区。');
+      }
       if (sessionRequests.has(operation) || (session!=null && (operation==='snapshot' || operation==='timetable'))) {
         workspaces.forSession(session);
       }
@@ -421,6 +473,12 @@ if (!app.requestSingleInstanceLock()) {
   app.on('activate', () => openWindow(true));
   app.on('window-all-closed', () => { if (!tray) app.quit(); });
   app.on('before-quit', (event) => {
+    if (updating) {
+      event.preventDefault();
+      updater.cancel();
+      openWindow(true);
+      return;
+    }
     if (notePending && window && !window.isDestroyed() && !window.webContents.isCrashed()) {
       event.preventDefault();
       quitAfterSave = true;
@@ -435,6 +493,10 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on('will-quit', () => { globalShortcut.unregister(accelerator); workspaces.close(); });
   void app.whenReady().then(() => {
+    if (installed && app.commandLine.hasSwitch('updated')) {
+      try { rmSync(join(updateDirectory, installerName(app.getVersion())), { force: true }); }
+      catch (error) { report(error); }
+    }
     workspaces.start();
     enableCapture();
     registerIpc();

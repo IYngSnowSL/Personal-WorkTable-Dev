@@ -22,6 +22,7 @@ import WorkspaceSearch from './WorkspaceSearch.vue';
 import { FolderKanban, ChartColumn } from 'lucide-vue-next';
 import StatisticsPage from './StatisticsPage.vue';
 import RepeatDialog from './RepeatDialog.vue';
+import UpdatePanel from './UpdatePanel.vue';
 import { Repeat2 } from 'lucide-vue-next';
 import type { Destination } from '../shared/model';
 import { lessonsOn, type Course, type Timetable } from '../shared/timetable';
@@ -225,6 +226,7 @@ async function navigate(target: Page, nextFilter: typeof filter.value = 'all') {
     finally { busy.value = false; }
   }
   switchPage(target,nextFilter);
+  if (target === 'settings') await refresh();
   return true;
 }
 
@@ -390,7 +392,7 @@ function newEvent(day = today.value) {
 }
 
 async function openEntity(entity: EntityRef) {
-  if (busy.value) return;
+  if (busy.value || document.querySelector('.update-dialog[open]')) return;
   if (editor.value) {
     nextEntity.value = entity;
     return;
@@ -489,6 +491,10 @@ function keyboard(event: KeyboardEvent) {
   }
 }
 
+function refreshOnFocus() {
+  resetDateFormats();
+  if (page.value === 'settings' && !busy.value && !document.querySelector('dialog[open]')) void refresh();
+}
 onMounted(() => {
   if (!window.workspace) {
     error.value = '请从 Windows 桌面应用打开工作台。';
@@ -499,7 +505,7 @@ onMounted(() => {
     window.workspace.onOpenEntity((item) => { void openEntity(item); }));
   timer = setInterval(() => { today.value = localDay(); }, 15_000);
   window.addEventListener('keydown', keyboard);
-  window.addEventListener('focus', resetDateFormats);
+  window.addEventListener('focus', refreshOnFocus);
   void refresh();
 });
 onUnmounted(() => {
@@ -507,7 +513,7 @@ onUnmounted(() => {
   clearTimeout(noticeTimer);
   for (const unsubscribe of unsubscribers) unsubscribe();
   window.removeEventListener('keydown', keyboard);
-  window.removeEventListener('focus', resetDateFormats);
+  window.removeEventListener('focus', refreshOnFocus);
 });
 </script>
 
@@ -762,8 +768,8 @@ onUnmounted(() => {
                 <div class="setting-item"><div><strong>当前目录</strong><p class="path" :title="settings.directory">{{ settings.directory }}</p></div>
                   <button class="button secondary small" :disabled="busy" @click="chooseWorkspace"><Folder :size="16" />选择目录</button>
                 </div>
-                <div class="setting-item"><div><strong>登录时启动</strong><p>登录 Windows 后在托盘中检查提醒。</p></div>
-                  <label class="switch"><input type="checkbox" aria-label="登录时启动" :disabled="busy" :checked="settings.login"
+                <div class="setting-item"><div><strong>开机自启动</strong><p>{{ settings.login ? '登录 Windows 后自动在托盘运行，双击桌面图标打开窗口。' : '已关闭。需要时可从桌面或开始菜单打开。' }}</p></div>
+                  <label class="switch"><input type="checkbox" aria-label="开机自启动" :disabled="busy" :checked="settings.login"
                     @change="setPreference('login',$event)"><span></span></label>
                 </div>
                 <div class="setting-item"><div><strong>全局快捷记录</strong><p>在其他应用中按 Ctrl+Shift+Space 打开收集框。工作台需在运行。</p></div>
@@ -775,6 +781,7 @@ onUnmounted(() => {
                 </div>
               </div>
             </section>
+            <UpdatePanel v-if="settings.session" :session="settings.session" :unsaved="!!(quickTitle.trim() || captureTitle.trim())" />
             <section class="panel">
               <div class="panel-head"><h2>备份与恢复</h2><ArrowDownToLine :size="18" /></div>
               <div class="settings-body">

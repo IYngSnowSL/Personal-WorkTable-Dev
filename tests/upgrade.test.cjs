@@ -43,8 +43,8 @@ test('Windows 安装升级后重新打开同一份工作区', { timeout: 40000 }
   await page.getByText(title, { exact: true }).click();
   assert.equal(await page.getByLabel('计划日').inputValue(), '2026-12-11');
   assert.equal(await page.getByLabel('截止日期', { exact: true }).inputValue(), '2026-12-18');
-  if (initial && (version === '0.2.0' || version === '0.2.1')) {
-    const result = await page.evaluate(async () => {
+  if (initial && ['0.2.0','0.2.1','0.6.0'].includes(version)) {
+    const result = await page.evaluate(async (version) => {
       const {session} = (await window.workspace.request('settings')).value;
       async function save(key,input) {
         const res = await window.workspace.request(key,input,session);
@@ -55,9 +55,32 @@ test('Windows 安装升级后重新打开同一份工作区', { timeout: 40000 }
       for (const weekday of [1,3]) await save('saveCourse',{id:null,termId:term.id,weekday,title:'高数',
         teacher:'陈老师',room:'教室'+weekday,firstWeek:1,lastWeek:16,start:'08:00',end:'09:40',cycle:'all'});
       const note = await save('saveNote',{id:null,folderId:null,title:'复习',revision:null,body:'初稿'});
+      if (version === '0.6.0') {
+        await save('login',false);
+        await save('autoBackup',true);
+        await save('saveProject',{id:null,title:'期末复习',details:''});
+        localStorage.setItem('workspace-theme','dark');
+        localStorage.setItem('workspace-motion','reduce');
+        localStorage.setItem('workspace-collapsed','true');
+      }
       return save('saveNote',{...note,body:'保留修订后的正文'});
-    });
+    },version);
     assert.equal(result.revision,2);
+  }
+  if (!initial && version==='0.7.0' && process.env.PWS_INITIAL_VERSION==='0.6.0') {
+    const state = await page.evaluate(async () => {
+      const {session,directory,autoBackup,login}=(await window.workspace.request('settings')).value;
+      const note=(await window.workspace.request('note',1,session)).value;
+      const projects=(await window.workspace.request('projects',undefined,session)).value;
+      const table=(await window.workspace.request('timetable')).value;
+      return {directory,autoBackup,login,body:note.body,revision:note.revision,
+        project:projects[0].title,courses:table.courses.length,
+        theme:document.documentElement.dataset.theme,motion:localStorage.getItem('workspace-motion'),
+        sidebar:localStorage.getItem('workspace-collapsed')};
+    });
+    assert.deepEqual(state,{directory:require('node:fs').realpathSync(folder),autoBackup:true,login:false,
+      body:'保留修订后的正文',revision:2,project:'期末复习',courses:2,theme:'dark',motion:'reduce',sidebar:'true'});
+    t.diagnostic('升级保留工作区、待办、项目、课程、笔记修订、启动偏好、自动备份、主题、动效和侧栏设置。');
   }
   if (!initial && ['0.2.0','0.2.1','0.6.0'].includes(version)) {
     const { readdirSync } = require('node:fs');

@@ -53,7 +53,20 @@ export type RepeatDraft = {title:string; details:string; frequency:'daily'|'week
   start:string; end:string|null; due:boolean};
 export type RepeatRule = RepeatDraft & {id:number; next:string|null};
 export type ReviewEntry = { day: string; excerpt: string };
+export type UpdateInfo = {
+  current: string;
+  canInstall: boolean;
+  latest?: string;
+};
+export type UpdateProgress = {
+  phase: 'verifying' | 'downloading' | 'backup' | 'installing';
+  percent: number;
+};
 export interface Requests {
+  updateInfo: { input: undefined; output: UpdateInfo };
+  checkUpdate: { input: undefined; output: UpdateInfo };
+  installUpdate: { input: string; output: void };
+  cancelUpdate: { input: undefined; output: void };
   hotkey: {input:boolean; output:void};
   autoBackup: {input:boolean; output:void};
   repeatRules: {input:undefined; output:RepeatRule[]};
@@ -103,6 +116,7 @@ export interface Requests {
 }
 
 export interface WorkspaceBridge {
+  onUpdate(callback: (progress: UpdateProgress) => void): () => void;
   request<K extends keyof Requests>(key: K, input: Requests[K]['input'], session?: string | null): Promise<Result<Requests[K]['output']>>;
   onChanged(callback: () => void): () => void;
   onCapture(callback: () => void): () => void;

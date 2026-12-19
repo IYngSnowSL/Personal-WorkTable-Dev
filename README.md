@@ -2,17 +2,25 @@
 
 在 Windows 上用一个本地工作区管理待办、课表、日程和 Markdown 笔记。打开首页就能看到今天有哪些课、手头的任务和未来七天的截止日期。无需账号，离线可用。
 
-**[下载 Windows x64 安装包 · v0.6.0](https://github.com/IYngSnowSL/Personal-WorkTable-Dev/releases/download/v0.6.0/Personal-Workspace-Setup-0.6.0-x64.exe)**　[发行说明](https://github.com/IYngSnowSL/Personal-WorkTable-Dev/releases/tag/v0.6.0)　[文件校验与签名](docs/signing/README.md)　[使用指南](docs/GUIDE.md)　[MIT](LICENSE)
+**[下载 Windows x64 安装包 · v0.7.0](https://github.com/IYngSnowSL/Personal-WorkTable-Dev/releases/download/v0.7.0/Personal-Workspace-Setup-0.7.0-x64.exe)**　[发行说明](https://github.com/IYngSnowSL/Personal-WorkTable-Dev/releases/tag/v0.7.0)　[文件校验与签名](docs/signing/README.md)　[使用指南](docs/GUIDE.md)　[MIT](LICENSE)
 
 ![今日工作台展示待重新安排的事项、今天的课程、任务与近期截止日期](docs/screenshots/0.6.0/home.png)
 
 ## 开始使用
 
-1. **已有工作区请先备份。** 在旧版「设置 → 保存备份」把文件另存到其他磁盘，再从托盘完全退出。0.6.0 会升级数据库，旧版无法直接打开升级后的工作区。[查看回退步骤](docs/GUIDE.md#备份与升级)
-2. 从上方链接下载并[校验安装包](docs/0.6.0.md#文件校验)。程序使用项目自签名证书，Windows 可能提示未知发布者。安装版自带运行环境。
+1. **已有工作区请先备份。** 在旧版「设置 → 保存备份」把文件另存到其他磁盘，再从托盘完全退出。从 0.6.0 升到 0.7.0 可沿用原工作区。更早版本可能需要升级数据库。[查看回退步骤](docs/GUIDE.md#备份与升级)
+2. 从上方链接下载并[校验安装包](docs/0.7.0.md#文件校验)。程序使用项目自签名证书，Windows 可能提示未知发布者。安装版自带运行环境。
 3. 从开始菜单打开 **Personal Workspace**。首次使用可选一个空目录，继续使用时选含有 `workspace.sqlite` 的原目录。从备份恢复时请另选空目录。
 
 工作区和备份均未加密。每日自动备份默认关闭，开启后保存在工作区内。请定期向其他磁盘另存一份手动备份。
+
+## 更新与开机自启动
+
+在 **设置 → 软件更新** 点击 **检查更新**。发现正式新版后点 **一键升级**，工作台会验证安装包、备份当前工作区、安装并重新打开。检查和下载由你发起，日常使用无需网络。
+
+在 **设置 → 工作区 → 开机自启动** 控制 Windows 登录后是否进入托盘。双击桌面快捷方式可随时打开窗口。
+
+0.6.0 及更早版本首次升级请使用上方安装包。[查看升级与备份说明](docs/0.7.0.md)
 
 ## 从上课到交作业
 
@@ -60,7 +68,7 @@ npm run dist
 
 - [开发路线图](docs/ROADMAP.md) · [产品需求](docs/PRD.md) · [术语](CONTEXT.md) · [界面规范](docs/DESIGN_SYSTEM.md)
 - [应用架构](docs/ARCHITECTURE.md) · [数据库与恢复](docs/DATABASE.md) · [开发与测试](docs/GUIDE.md#开发与测试)
-- [0.6.0 更新与实测](docs/0.6.0.md) · [验收步骤](docs/ACCEPTANCE.md) · [历史版本](https://github.com/IYngSnowSL/Personal-WorkTable-Dev/releases)
+- [0.7.0 更新与实测](docs/0.7.0.md) · [0.6.0 使用说明](docs/0.6.0.md) · [验收步骤](docs/ACCEPTANCE.md) · [历史版本](https://github.com/IYngSnowSL/Personal-WorkTable-Dev/releases)
 
 ## 许可
 

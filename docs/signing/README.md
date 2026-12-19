@@ -1,14 +1,14 @@
-# 核对 Personal Workspace 0.6.0
+# 核对 Personal Workspace 0.7.0
 
-从[发行页](https://github.com/IYngSnowSL/Personal-WorkTable-Dev/releases/tag/v0.6.0)获取安装包。请从你信任的渠道核对本页的哈希或公钥指纹。下载文件与校验材料同时被篡改时，只比较两者无法确认来源。
+从[发行页](https://github.com/IYngSnowSL/Personal-WorkTable-Dev/releases/tag/v0.7.0)获取安装包。请从你信任的渠道核对本页的哈希或公钥指纹。下载文件与校验材料同时被篡改时，只比较两者无法确认来源。
 
 ## 只下载了安装包
 
 在下载目录打开 PowerShell，运行下列命令。报错或结果不符时请停止安装。
 
 ```powershell
-$file = '.\Personal-Workspace-Setup-0.6.0-x64.exe'
-$expected = 'A2063795FECC8C4B6BA3174B76B60AEEA638FA48F1AFF41A434DB84FE25DF756'
+$file = '.\Personal-Workspace-Setup-0.7.0-x64.exe'
+$expected = '3B4D203999833B27C58780BF42727949CF78650BD91A4E70C0CC18FE10A22A63'
 if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expected) {
     throw '安装包校验失败，请停止安装'
 }
@@ -41,7 +41,7 @@ foreach ($line in Get-Content -LiteralPath .\SHA256SUMS.txt) {
 
 主程序和安装程序均带有 SHA-256 Authenticode 签名和 DigiCert 时间戳。项目使用自签名证书，Windows 默认不信任其证书链，可能提示未知发布者。时间戳只用于确认签名时间。不要为消除提示将该证书导入受信任的根证书存储。
 
-| 项目 | 0.6.0 的值 |
+| 项目 | 0.7.0 的值 |
 | --- | --- |
 | 证书主题 | `CN=Personal Workspace (IYngSnowSL)` |
 | [公开证书](Personal-Workspace-CodeSigning.cer) SHA-256 | `D7E30DCF5775C0B215B7C51E466FDC6F7A9CC7347127E2F933939F1AD6EE3FD4` |
@@ -49,7 +49,7 @@ foreach ($line in Get-Content -LiteralPath .\SHA256SUMS.txt) {
 可在文件属性的「数字签名」中查看签名者与时间戳，或运行下列 PowerShell 命令。自签名证书可能返回 `UnknownError` 并说明证书链终止于不受信任的根。请同时核对文件哈希和清单签名。
 
 ```powershell
-Get-AuthenticodeSignature -LiteralPath '.\Personal-Workspace-Setup-0.6.0-x64.exe' |
+Get-AuthenticodeSignature -LiteralPath '.\Personal-Workspace-Setup-0.7.0-x64.exe' |
     Format-List Status, StatusMessage, SignerCertificate, TimeStamperCertificate
 ```
 
@@ -58,7 +58,7 @@ Get-AuthenticodeSignature -LiteralPath '.\Personal-Workspace-Setup-0.6.0-x64.exe
 在克隆的仓库根目录，使用支持 SSH 签名的 Git 和 OpenSSH。先独立核对上述密钥指纹，再执行下列命令。配置仅对这一条 Git 命令生效。
 
 ```powershell
-git -c gpg.ssh.allowedSignersFile=docs/signing/allowed_signers verify-tag v0.6.0
+git -c gpg.ssh.allowedSignersFile=docs/signing/allowed_signers verify-tag v0.7.0
 ```
 
 GitHub 的标签认证取决于账户登记的签名公钥。本地命令直接使用指定的公钥验签。

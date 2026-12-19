@@ -61,6 +61,42 @@ async function setupSchool(t) {
   return {button,click,field,shot,page,app,launch,errors,today,exported,directory};
 }
 
+test('开机自启动偏好跨重启保留，只有点击检查更新才联网，离线可重试', { timeout: 45000 }, async t => {
+  const ctx = await setupSchool(t);
+  await ctx.app.evaluate(({net}) => {
+    globalThis.checks = [];
+    net.fetch = async url => {
+      globalThis.checks.push(url);
+      throw new Error('offline');
+    };
+  });
+  await ctx.click('设置');
+  const login = ctx.page.getByLabel('开机自启动');
+  await login.uncheck();
+  await ctx.page.getByText(/已关闭。需要时/).waitFor();
+  assert.deepEqual(await ctx.app.evaluate(() => globalThis.checks), []);
+  await ctx.click('检查更新');
+  await ctx.page.getByText(/无法连接 GitHub/).waitFor();
+  await ctx.click('检查更新');
+  await ctx.page.getByText(/无法连接 GitHub/).waitFor();
+  const url='https://github.com/IYngSnowSL/Personal-WorkTable-Dev/releases/latest/download/SHA256SUMS.txt';
+  assert.deepEqual(await ctx.app.evaluate(() => globalThis.checks), [url,url]);
+  const isolated=await ctx.page.evaluate(async()=>{
+    const settings=(await window.workspace.request('settings')).value;
+    const info=(await window.workspace.request('updateInfo')).value;
+    const attempt=await window.workspace.request('installUpdate','1.0.0',settings.session);
+    return [info.canInstall,attempt.ok];
+  });
+  assert.deepEqual(isolated,[false,false]);
+  await ctx.app.close();
+  const {page}=await ctx.launch();
+  await ctx.click('设置');
+  assert.equal(await page.getByLabel('开机自启动').isChecked(),false);
+  await page.getByLabel('开机自启动').check();
+  await page.getByText(/登录 Windows 后自动在托盘运行/).waitFor();
+  assert.deepEqual(ctx.errors,[]);
+});
+
 test('离线课表、首页、月历、笔记和工作区恢复', { timeout: 120000 }, async t => {
   const {button,click,field,shot,page:initialPage,app:initialApp,launch:restart,errors,today,exported} = await setupSchool(t);
   let page = initialPage, app = initialApp;

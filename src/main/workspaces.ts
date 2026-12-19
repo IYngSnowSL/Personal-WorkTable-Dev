@@ -213,6 +213,21 @@ export class Workspaces {
     }
   }
 
+  async protectUpdate(): Promise<string> {
+    const current = this.service();
+    const directory = join(this.prefs.directory!, 'protection');
+    if (isSymbolic(directory)) throw new InputError('升级备份目录不能是快捷路径。');
+    mkdirSync(directory, { recursive: true });
+    const target = join(directory, 'before-update-' + randomUUID() + BACKUP_EXTENSION);
+    this.busy = true;
+    try {
+      await snapshotTo(current.db, target);
+      return target;
+    } finally {
+      this.busy = false;
+    }
+  }
+
   async backup(target: string): Promise<string> {
     const workspace = this.service();
     const withExtension = target.toLowerCase().endsWith(BACKUP_EXTENSION) ? target : target + BACKUP_EXTENSION;

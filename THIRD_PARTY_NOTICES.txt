@@ -1,4 +1,4 @@
-Third-party notices for Personal Workspace 0.6.0
+Third-party notices for Personal Workspace 0.7.0
 The following license texts apply to the bundled libraries and Electron.
 See LICENSES.chromium.html in the installed application for Chromium notices.
 

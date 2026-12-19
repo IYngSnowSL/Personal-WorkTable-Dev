@@ -1,7 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { EntityRef, WorkspaceBridge } from '../shared/model';
+import type { EntityRef, UpdateProgress, WorkspaceBridge } from '../shared/model';
 
 const bridge: WorkspaceBridge = {
+  onUpdate(callback) {
+    const listener = (_event: unknown, progress: UpdateProgress) => callback(progress);
+    ipcRenderer.on('workspace.update', listener);
+    return () => ipcRenderer.removeListener('workspace.update', listener);
+  },
   request: (key, input, session) => ipcRenderer.invoke('workspace.request', key, input, session),
   onCapture(callback) {
     const listener = () => callback();
