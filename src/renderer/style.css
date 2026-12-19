@@ -330,4 +330,13 @@ button.stat:hover { background: var(--hover); }
   .sidebar .brand { padding-bottom:14px; }
   .sidebar nav, .sidebar-bottom { gap:2px; }
   .sidebar .nav-item { min-height:clamp(31px,6vh,40px); }
+  .content:has(.overview) { padding-top: 16px; }
+  .overview { margin-bottom: 14px; }
+  .overview .contour { height: 82px; bottom: -10px; }
+  .overview .page-date { margin-bottom: 4px; }
+  .overview h1 { font-size: 27px; }
+  .stats { margin-bottom: 12px; padding-block: 6px; }
+  .stat { min-height: 56px; padding-block: 5px; }
+  .stat strong { font-size: 24px; }
+  .dashboard .panel-head { min-height: 48px; padding-block: 6px; }
 }

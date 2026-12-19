@@ -132,7 +132,8 @@ test('桌面端在隔离工作区完成任务、月历、托盘与两种恢复',
   await page.getByLabel('全天日程').uncheck();
   await click(page, '保存');
   await click(page, '工作台');
-  await page.getByText('项目进度同步', { exact: true }).waitFor();
+  await page.locator('.timeline').getByText('项目进度同步', { exact: true }).waitFor();
+  await page.locator('.week-day.current').getByText('项目进度同步', { exact: true }).waitFor();
 
   await screenshot(page, 'workspace');
   await click(page, '月历');

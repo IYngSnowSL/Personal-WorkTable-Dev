@@ -31,6 +31,35 @@ test('月历一次归类截止日和可见日程，含跨年、越界与午夜�
   }
 });
 
+test('本周日程从周一到周日，跨年按日期合并日程与当周实际课次', () => {
+  const { weekAgenda } = require('../out/electron/shared/agenda');
+  const term = { id: 1, start: '2026-12-21', weeks: 4,
+    schedules: [{ from: 2, periods: [{ start: '09:15', end: '10:00' }] }] };
+  const course = { id: 1, termId: 1, weekday: 5, firstWeek: 1, lastWeek: 4, cycle: 'even',
+    periodFrom: 1, periodTo: 1, start: '08:00', end: '08:45', title: '数据库' };
+  const table = { terms: [term], courses: [course, { ...course, id: 2, cycle: 'odd' }] };
+  const events = [
+    { id: 1, title: '讨论', allDay: false, startsAt: +new Date('2027-01-01T10:00'), endsAt: +new Date('2027-01-01T11:00') },
+    { id: 2, title: '跨年', allDay: false, startsAt: +new Date('2026-12-31T23:00'), endsAt: +new Date('2027-01-01T01:00') },
+    { id: 3, title: '元旦', allDay: true, startDate: '2027-01-01', endDate: '2027-01-02' },
+    { id: 4, title: '上周', allDay: false, startsAt: +dayDate('2026-12-27'), endsAt: +dayDate('2026-12-28') },
+    { id: 5, title: '周末', allDay: true, startDate: '2027-01-03', endDate: '2027-01-04' },
+  ];
+  const week = weekAgenda('2027-01-03', events, table);
+  assert.equal(week[0].day, '2026-12-28');
+  assert.equal(week[6].day, '2027-01-03');
+  assert.deepEqual(week.map(date => date.items.map(item => item.title)), [
+    [], [], [], ['跨年'], ['元旦', '跨年', '数据库', '讨论'], ['元旦'], ['周末'],
+  ]);
+  assert.equal(week[4].items[2].start, '09:15');
+  assert.equal(week[4].items[2].id, course.id);
+  assert.equal(week[4].items[3], events[0]);
+  const next = weekAgenda('2027-01-04', events, table);
+  assert.equal(next[0].day, '2027-01-04');
+  assert.deepEqual(next[0].items, [events[4]]);
+  assert.equal(next[4].items[0].id, 2);
+});
+
 const baseTask = {
   title: '复习数据库',
   details: '检查更新后的练习',

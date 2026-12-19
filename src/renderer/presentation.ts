@@ -1,4 +1,5 @@
 import type { CalendarEvent, Priority, ReminderStatus, TaskStatus } from '../shared/model';
+import type { AgendaItem } from '../shared/agenda';
 import { dayDate, formatDate, formatTime, timeInput } from '../shared/dates';
 
 export const statusLabels: Record<TaskStatus, string> = {
@@ -24,4 +25,13 @@ export function eventLabel(event: CalendarEvent, forDay: string): string {
     return formatTime(event.startsAt) + ' – ' + formatTime(event.endsAt);
   }
   return start.slice(11) + ' – ' + end.slice(11);
+}
+
+export function agendaKey(item: AgendaItem) {
+  return ('allDay' in item ? 'event' : 'course') + item.id;
+}
+
+export function agendaLabel(item: AgendaItem, day: string) {
+  if ('allDay' in item) return eventLabel(item, day);
+  return (item.start + ' – ' + item.end + ' ' + item.room).trim();
 }

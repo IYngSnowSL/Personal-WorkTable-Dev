@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { join, resolve, dirname, basename } = require('node:path');
 const { _electron } = require('playwright-core');
-const { localDay, dayDate } = require('../out/electron/shared/dates');
+const { localDay, dayDate, addDays } = require('../out/electron/shared/dates');
 const { monday } = require('../out/electron/shared/timetable');
 
 async function setupSchool(t) {
@@ -95,6 +95,65 @@ test('开机自启动偏好跨重启保留，只有点击检查更新才联网�
   await page.getByLabel('开机自启动').check();
   await page.getByText(/登录 Windows 后自动在托盘运行/).waitFor();
   assert.deepEqual(ctx.errors,[]);
+});
+
+test('本周日程支持按日新建、编辑、打开课次和在月历查看余项', async t => {
+  const { page, click, field, today, errors } = await setupSchool(t);
+  await click('工作台');
+  const week = page.getByRole('region', { name: '本周日程' });
+  await week.getByText('本周暂无日程').waitFor();
+  const days = Array.from({length: 7}, (_, i) => addDays(monday(today), i));
+  assert.deepEqual(await week.locator('time').evaluateAll(nodes => nodes.map(n => n.dateTime)), days);
+  assert.equal(await week.locator('[aria-current="date"] time').getAttribute('datetime'), today);
+  await week.getByRole('button', { name: '收起' }).click();
+  assert.equal(await week.locator('.week-days').isVisible(), false);
+  await week.getByRole('button', { name: '展开' }).click();
+
+  const index = days[0] === today ? 6 : 0;
+  const day = days[index];
+  await click('课表');
+  await click('新建课程');
+  await field('课程名称').fill('程序设计');
+  await field('星期').selectOption(String(index + 1));
+  await click('保存课程');
+  await page.locator('.course-card').getByText('程序设计').waitFor();
+  await click('工作台');
+  await week.getByText('程序设计').click();
+  assert.equal(await field('星期').inputValue(), String(index + 1));
+  await click('取消');
+  await click('工作台');
+
+  const column = week.locator('.week-day').nth(index);
+  await click('在 ' + day + ' 新建日程');
+  assert.equal(await field('开始日期').inputValue(), day);
+  assert.equal(await field('结束日期').inputValue(), day);
+  await field('标题').fill('小组讨论');
+  await click('保存');
+  await column.getByText('小组讨论').click();
+  await field('标题').fill('小组讨论与演示文稿排练');
+  await click('保存');
+  await column.getByText('小组讨论与演示文稿排练').waitFor();
+  assert.deepEqual(await column.locator('strong').allTextContents(), ['小组讨论与演示文稿排练', '程序设计']);
+  assert.equal(await page.locator('.timeline-row').count(), 0);
+  await click('在 ' + day + ' 新建日程');
+  await field('标题').fill('社团活动');
+  await click('保存');
+  await page.setViewportSize({width: 1024, height: 640});
+  await column.getByText('另有 1 项').waitFor();
+  assert.ok(await week.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await column.getByText('另有 1 项').click();
+  assert.equal(await page.locator('.day-cell.selected').getAttribute('aria-label'), day);
+  await page.locator('.calendar-detail').getByText('程序设计').waitFor();
+  await click('工作台');
+  await column.locator('.day-link').click();
+  assert.equal(await page.locator('.day-cell.selected').getAttribute('aria-label'), day);
+  await click('工作台');
+  const nextMonday = addDays(days[0], 7);
+  await page.clock.setFixedTime(dayDate(nextMonday));
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  assert.equal(await week.locator('[aria-current="date"] time').getAttribute('datetime'), nextMonday);
+  assert.deepEqual(await week.locator('strong').allTextContents(), ['程序设计']);
+  assert.deepEqual(errors, []);
 });
 
 test('离线课表、首页、月历、笔记和工作区恢复', { timeout: 120000 }, async t => {

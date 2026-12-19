@@ -70,8 +70,12 @@ export function onDay(event: CalendarEvent, day: string): boolean {
 export function calendarGrid(month: string, tasks: Task[], events: CalendarEvent[]) {
   const first = month + '-01';
   const offset = (dayDate(first).getDay() + 6) % 7;
-  const grid = Array.from({ length: 42 }, (_, i) => ({
-    day: addDays(first, i - offset), tasks: [] as Task[], events: [] as CalendarEvent[],
+  return calendarDays(addDays(first, -offset), 42, events, tasks);
+}
+
+export function calendarDays(first: string, length: number, events: CalendarEvent[], tasks: Task[] = []) {
+  const grid = Array.from({ length }, (_, i) => ({
+    day: addDays(first, i), tasks: [] as Task[], events: [] as CalendarEvent[],
   }));
   const byDay = new Map(grid.map(({ day }, i) => [day, i]));
   for (const task of tasks) {

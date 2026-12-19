@@ -5,14 +5,16 @@ import {
   FolderOpen, GraduationCap, HardDrive, Inbox, LayoutGrid, ListTodo, Moon, Plus, Search, Settings as Gear, Sun, X, PanelLeftClose, PanelLeftOpen,
 } from 'lucide-vue-next';
 import type { CalendarEvent, EntityRef, Reminder, Requests, Settings, Snapshot, Task, TaskStatus } from '../shared/model';
-import { addDays, dayDate, formatTime, localDay, onDay, resetDateFormats, taskFlags } from '../shared/dates';
-import { dayLabel, eventLabel, reminderLabels, statusLabels } from './presentation';
+import { addDays, dayDate, formatTime, localDay, resetDateFormats, taskFlags } from '../shared/dates';
+import { weekAgenda, type AgendaItem } from '../shared/agenda';
+import { agendaKey, agendaLabel, dayLabel, reminderLabels, statusLabels } from './presentation';
 import type { Editor } from './editor';
 import ContourField from './ContourField.vue';
 import TaskRow from './TaskRow.vue';
 import UndoToast from './UndoToast.vue';
 import PagedRows from './PagedRows.vue';
 import MonthCalendar from './MonthCalendar.vue';
+import WeekAgenda from './WeekAgenda.vue';
 import WorkspaceEditor from './WorkspaceEditor.vue';
 import TimetablePage from './TimetablePage.vue';
 import NotesPage, { type ReadingPosition } from './NotesPage.vue';
@@ -100,7 +102,6 @@ const taskPage = ref(1);
 const locate = ref(0);
 const studyKey = ref(0);
 const focusCourse = ref<{course: Course; day: string} | null>(null);
-const todayCourses = computed(() => lessonsOn(schedule.value, today.value));
 let scheduleSession: string | null = null;
 const error = ref('');
 const notice = ref('');
@@ -142,10 +143,8 @@ watch(editor, (value) => {
 const inboxTasks = computed(() => data.value.tasks.filter((task) => task.inbox));
 const unread = computed(() => data.value.reminders.filter((item) => item.readAt === null &&
   item.status !== 'pending' && item.status !== 'sending' && item.status !== 'cancelled').length);
-const todayEvents = computed(() => data.value.events.filter((event) => onDay(event, today.value)).sort((a, b) => {
-  if (a.allDay) return b.allDay ? a.id - b.id : -1;
-  return b.allDay ? 1 : a.startsAt - b.startsAt;
-}));
+const week = computed(() => weekAgenda(today.value, data.value.events, schedule.value));
+const todayAgenda = computed(() => week.value.find(date => date.day === today.value)!.items);
 const todayTasks = computed(() => data.value.tasks.filter((task) => {
   const flags = taskFlags(task, today.value);
   return flags.planned || flags.due;
@@ -153,10 +152,10 @@ const todayTasks = computed(() => data.value.tasks.filter((task) => {
 const completedToday = computed(() => data.value.tasks.filter((task) => task.completedAt !== null &&
   localDay(new Date(task.completedAt)) === today.value).length);
 const overdue = computed(() => data.value.tasks.filter((task) => taskFlags(task, today.value).overdue));
-const weekEnd = computed(() => addDays(today.value, 7));
+const upcomingEnd = computed(() => addDays(today.value, 7));
 const upcoming = computed(() => data.value.tasks.filter((task) => {
   return (task.status === 'todo' || task.status === 'doing') && task.dueDate &&
-    task.dueDate > today.value && task.dueDate <= weekEnd.value;
+    task.dueDate > today.value && task.dueDate <= upcomingEnd.value;
 }).sort((a, b) => a.dueDate!.localeCompare(b.dueDate!)));
 
 const groups = computed(() => {
@@ -293,6 +292,16 @@ async function jump(dest:Destination, term='') {
 function showCourse(course: Course, day: string) {
   navigate('timetable');
   focusCourse.value = { course, day };
+}
+
+function openAgendaItem(item: AgendaItem, day: string) {
+  if ('allDay' in item) editEvent(item);
+  else showCourse(item, day);
+}
+
+function showCalendarDay(day: string) {
+  switchPage('calendar');
+  calendarDay.value = day;
 }
 
 function scrollToTasks() {
@@ -493,6 +502,7 @@ function keyboard(event: KeyboardEvent) {
 
 function refreshOnFocus() {
   resetDateFormats();
+  today.value = localDay();
   if (page.value === 'settings' && !busy.value && !document.querySelector('dialog[open]')) void refresh();
 }
 onMounted(() => {
@@ -633,13 +643,14 @@ onUnmounted(() => {
               </div>
               <button class="stat" @click="navigate('calendar')">
                 <span class="feature-icon event"><CalendarDays :size="19" /></span>
-                <span class="stat-label">今日日程</span><strong>{{ todayEvents.length + todayCourses.length }}</strong>
+                <span class="stat-label">今日日程</span><strong>{{ todayAgenda.length }}</strong>
               </button>
               <button class="stat" @click="navigate('tasks', 'overdue')">
                 <span class="feature-icon danger"><Clock3 :size="19" /></span>
                 <span class="stat-label">待处理逾期</span><strong>{{ overdue.length }}</strong>
               </button>
             </div>
+            <WeekAgenda :week="week" :today="today" @open="openAgendaItem" @calendar="showCalendarDay" @create="newEvent" />
             <div class="dashboard">
               <section id="today-tasks" class="panel dashboard-tasks">
                 <div class="panel-head">
@@ -668,14 +679,12 @@ onUnmounted(() => {
                     <h2>今日日程</h2>
                     <button class="icon-button bordered" aria-label="新建今日日程" @click="newEvent()"><Plus :size="17" /></button>
                   </div>
-                  <div v-if="todayEvents.length || todayCourses.length" class="timeline">
-                    <button v-for="course in todayCourses" :key="'course' + course.id" class="timeline-row" @click="showCourse(course, today)">
-                      <GraduationCap :size="16" /><span><strong>{{ course.title }}</strong>
-                      <small>{{ course.start }} – {{ course.end }} {{ course.room }}</small></span><ArrowUpRight :size="15" />
-                    </button>
-                    <button v-for="event in todayEvents" :key="event.id" class="timeline-row" @click="editEvent(event)">
-                      <span class="timeline-point"></span>
-                      <span><strong>{{ event.title }}</strong><small>{{ eventLabel(event, today) }}</small></span>
+                  <div v-if="todayAgenda.length" class="timeline">
+                    <button v-for="item in todayAgenda" :key="agendaKey(item)"
+                      class="timeline-row" @click="openAgendaItem(item, today)">
+                      <span v-if="'allDay' in item" class="timeline-point"></span>
+                      <GraduationCap v-else :size="16" />
+                      <span><strong>{{ item.title }}</strong><small>{{ agendaLabel(item, today) }}</small></span>
                       <ArrowUpRight :size="15" />
                     </button>
                   </div>
